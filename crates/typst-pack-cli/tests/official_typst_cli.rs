@@ -536,7 +536,7 @@ fn official_typst_compile_gates_package_font_and_offline_request_routing() {
     let directory = tempfile::tempdir().unwrap();
     let project = directory.path().join("dependencies");
     std::fs::create_dir(&project).unwrap();
-    let font = typst_kit::fonts::embedded().next().unwrap().0;
+    let font = typst_pack::typst_kit::fonts::embedded().next().unwrap().0;
     let font_directory = directory.path().join("fonts");
     std::fs::create_dir(&font_directory).unwrap();
     std::fs::write(font_directory.join("exact.ttf"), font.data()).unwrap();

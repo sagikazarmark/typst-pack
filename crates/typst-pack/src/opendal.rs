@@ -1,5 +1,5 @@
 #![doc = include_str!("../docs/opendal-integration.md")]
-// The guide and item docs link to `Assembler` and `insert_package`, which
+// The guide and item docs link to `Packer` and `insert_package`, which
 // need `package-reading`. The all-features doc build still denies broken
 // links, so only builds without those items tolerate them.
 #![cfg_attr(
@@ -8,13 +8,13 @@
 )]
 
 #[cfg(feature = "package-reading")]
-mod assembler;
+mod packer;
 mod read;
 mod write;
 
 pub use ::opendal::Operator;
 #[cfg(feature = "package-reading")]
-pub use assembler::Assembler;
+pub use packer::Packer;
 #[cfg(feature = "package-reading")]
 pub use read::insert_package;
 pub use read::{

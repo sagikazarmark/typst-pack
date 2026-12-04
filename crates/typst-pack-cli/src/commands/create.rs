@@ -6,7 +6,7 @@ use typst_pack::compile::Input;
 use typst_pack::{FILE_EXTENSION, Metadata, archive, create, fs};
 
 use super::{
-    CommandResult, Failure, Terminal, Timings, chain, compile_options, packer, prepare, time,
+    CommandResult, Failure, Terminal, Timings, chain, compile_options, host, prepare, time,
     warn_skipped_fonts,
 };
 use crate::cli::CreateArgs;
@@ -48,14 +48,17 @@ pub fn run(args: CreateArgs, terminal: Terminal, cert: Option<PathBuf>) -> Comma
             .collect()
     });
     let packer = fs::Packer {
+        host: host(&args.fonts, &args.packages, cert),
         embed_packages: !args.no_vendor_packages,
         embed_fonts: args.embed_fonts,
         include_typst_embedded_fonts: args.include_typst_embedded_fonts,
-        options,
-        target: args.target.unwrap_or_default(),
-        variants: variants.collect(),
-        metadata: (metadata != Metadata::default()).then_some(metadata),
-        ..packer(&args.fonts, &args.packages, cert)
+        settings: create::Settings {
+            target: args.target.unwrap_or_default(),
+            options,
+            variants: variants.collect(),
+            metadata: (metadata != Metadata::default()).then_some(metadata),
+        },
+        ..fs::Packer::default()
     };
 
     let timings = Timings::start(args.automation.timings);

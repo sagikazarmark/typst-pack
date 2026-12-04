@@ -40,12 +40,23 @@ overrides. Creation compiles the base options and then every variant, and the
 pack requires the union of what any of them used. This covers documents whose
 imports or fonts depend on inputs, without persisting any discovery trace.
 
-**Creation is pure and resumable.** The core creation operation reads nothing:
-the caller supplies the project snapshot, package trees, font containers, and
-recorded package read failures. When discovery reaches a package that was not
-supplied, creation returns the missing package specs; the caller fetches them
-and calls creation again. Source-specific reading and the retry loop live in
-the adapters (`fs::Packer` and `opendal::Assembler`), not in the core.
+**Creation is pure and resumable.** The core creation operation does no I/O
+of its own: the caller supplies the project snapshot, package trees, font
+containers, and recorded package read failures. When discovery reaches a
+package that was not supplied, creation returns the missing package specs; the
+caller fetches them and calls creation again. Source-specific reading and the
+retry loop live in the adapters (`fs::Packer` and `opendal::Packer`), not in
+the core.
+
+**Fonts are offered, not read.** Typst selects fonts by face metadata and
+loads a font only when text is set in it, and a host can hold gigabytes of
+fonts a document never uses. A font entry therefore either holds its
+container or is lazy: the faces' metadata and a caller-supplied loader, which
+creation calls at most once, for a container a discovery compile actually
+loads. Only those containers are read, hashed, and kept, so the cost of
+creation follows the document rather than the host's font collection, and
+read limits bound the fonts used instead of deciding which installed fonts
+are visible. The loader is the one place creation calls back into the caller.
 
 **Inputs replace overrides.** A pack's project files never change between
 compilations. Per-recipient data is passed as `sys.inputs`: strings, or bytes

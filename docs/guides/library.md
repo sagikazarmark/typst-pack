@@ -19,32 +19,48 @@ All features are opt-in:
 
 | Feature | Adds |
 | --- | --- |
-| `fs` | Reading projects, local packages, the package cache, and system fonts from the filesystem; reading and writing packs, extractions, and artifacts. Links no network client. Unavailable on wasm targets. |
+| `fs` | Reading projects, local packages, and the package cache from the filesystem, and scanning system fonts (a font is read only when used); reading and writing packs, extractions, and artifacts. Links no network client. Unavailable on wasm targets. |
 | `egress` | Downloading missing packages from Typst Universe during filesystem packing. Implies `fs` and `package-reading`, and links HTTP and TLS dependencies. |
 | `embedded-fonts` | Typst's own fonts (Libertinus Serif, New Computer Modern, ...) for packing and compiling. |
 | `package-reading` | Bounded expansion of registry package archives (`package::registry::expand_archive`), without choosing an HTTP client. |
-| `opendal` | Reading and writing through caller-supplied OpenDAL operators, with caller-polled futures and no bundled runtime. With `package-reading`, also packing (`opendal::Assembler`). |
-| `diagnostics` | `typst-kit`'s `DiagnosticWorld` for `Sources`, so `typst_kit::diagnostics::emit` renders diagnostics with source context. |
+| `opendal` | Reading and writing through caller-supplied OpenDAL operators, with caller-polled futures and no bundled runtime. With `package-reading`, also packing (`opendal::Packer`). |
+| `diagnostics` | `typst-kit`'s `DiagnosticWorld` for `Sources`, so `typst_pack::typst_kit::diagnostics::emit` renders diagnostics with source context. |
 | `parallel` | Exporting independent pages in parallel. |
 
 Without features, creation and compilation still work, including on
 `wasm32-unknown-unknown`.
 
+Typst's own types appear in the API: package specifications, diagnostics,
+features, datetimes, PDF standards. The crate embeds one exact Typst release
+and re-exports it as `typst_pack::typst` (with `typst_pack::typst_pdf`, and
+`typst_pack::typst_kit` under `diagnostics`), so name those types through the
+re-exports instead of adding a `typst` dependency that would have to resolve
+to the same release. Upgrading the embedded Typst is a breaking release of
+this crate.
+
 ## Pack a project directory
 
 [`fs::Packer`](https://docs.rs/typst-pack/latest/typst_pack/fs/struct.Packer.html)
 does what `typst-pack create` does. Its fields mirror the CLI's flags:
-`embed_fonts`, `embed_packages`, `download_packages` (with `egress`), `options`
-for the discovery compile's inputs, `variants`, and more.
+`embed_fonts` and `embed_packages`; `host`, an
+[`fs::Host`](https://docs.rs/typst-pack/latest/typst_pack/fs/struct.Host.html)
+naming where fonts and packages are found (`font_paths`, `package_path`,
+`download_packages` with `egress`, ...); and `settings`, the
+[`create::Settings`](https://docs.rs/typst-pack/latest/typst_pack/create/struct.Settings.html)
+every way of creating a pack shares (`target`, `options` for the discovery
+compile's inputs, `variants`, `metadata`).
 
 ```rust,no_run
 use typst_pack::fs;
 
 fn main() -> Result<(), Box<dyn std::error::Error>> {
-    let packer = fs::Packer {
+    let mut packer = fs::Packer {
         embed_fonts: true,
         ..fs::Packer::default()
     };
+    // Nothing reads the clock on its own; `datetime.today()` is `none` unless
+    // the document time is set.
+    packer.settings.options.document_time = fs::local_time();
     let packed = packer.pack("path/to/project", "main.typ")?;
     for warning in &packed.warnings {
         eprintln!("warning: {}", warning.message);
@@ -63,7 +79,7 @@ the pack requires but does not embed, and output limits. It reads nothing
 else: no project files, package caches, fonts, environment variables, clock,
 or network.
 
-[`fs::Packer::resolve`](https://docs.rs/typst-pack/latest/typst_pack/fs/struct.Packer.html#method.resolve)
+[`fs::Host::resolve`](https://docs.rs/typst-pack/latest/typst_pack/fs/struct.Host.html#method.resolve)
 finds a pack's external packages and fonts on the host:
 
 ```rust,no_run
@@ -73,7 +89,7 @@ use typst_pack::fs;
 
 fn main() -> Result<(), Box<dyn std::error::Error>> {
     let pack = fs::read_archive("invoice.typk", DecodeLimits::default())?;
-    let resolved = fs::Packer::default().resolve(&pack)?;
+    let resolved = fs::Host::default().resolve(&pack)?;
 
     let mut request = Request::new(pack, Output::new(OutputFormat::Pdf));
     request.packages = resolved.packages;
@@ -146,7 +162,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
 }
 ```
 
-With the `diagnostics` feature, `typst_kit::diagnostics::emit` renders them
+With the `diagnostics` feature, `typst_pack::typst_kit::diagnostics::emit` renders them
 with source context, as the CLI does.
 
 ## Extract a pack
@@ -179,7 +195,7 @@ library should discover:
 - [`create`](https://docs.rs/typst-pack/latest/typst_pack/create/fn.create.html)
   compiles a `ProjectSnapshot` over the packages and fonts you supply, and
   requires what the document used.
-- `fs::Packer` and `opendal::Assembler` also read the project, packages, and
+- `fs::Packer` and `opendal::Packer` also read the project, packages, and
   fonts from their source.
 
 `archive::encode` and `archive::decode` convert between a `Pack` and `.typk`
@@ -191,7 +207,7 @@ package that is not in the supplied catalog, `create` returns
 Add the trees and call it again:
 
 ```rust,no_run
-use typst::syntax::package::PackageSpec;
+use typst_pack::typst::syntax::package::PackageSpec;
 use typst_pack::create::{Outcome, Request};
 use typst_pack::{Pack, ProjectSnapshot, create, package};
 

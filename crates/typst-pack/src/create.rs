@@ -1,9 +1,11 @@
 //! Creating a pack by compiling a project to discover the packages and fonts
 //! it needs.
 //!
-//! Creation reads nothing. The caller supplies the project, package trees,
-//! and font containers as values it already holds, so creation runs wherever
-//! the core runs, including a host with no filesystem and no clock.
+//! Creation does no I/O of its own. The caller supplies the project and
+//! package trees as values it already holds, and font containers either as
+//! values or as lazy [`font::Entry`] loaders that creation calls for the
+//! fonts a discovery compile uses, so creation runs wherever the core runs,
+//! including a host with no filesystem and no clock.
 
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::sync::Arc;
@@ -28,19 +30,13 @@ pub enum Target {
     Html,
 }
 
-/// Everything one creation compiles over.
-#[derive(Debug, Clone)]
-pub struct Request {
-    /// The project files and entrypoint; all of them become pack files.
-    pub project: ProjectSnapshot,
-    /// Package trees available to discovery.
-    pub packages: package::Catalog,
-    /// Font containers available to discovery, in selection order.
-    pub fonts: Vec<font::Entry>,
-    /// Packages the caller could not supply. A compile that imports one fails
-    /// at the import with the recorded reason; a cataloged tree takes
-    /// precedence.
-    pub package_failures: HashMap<PackageSpec, package::ReadFailure>,
+/// How a pack is created, whatever its project is read from: what discovery
+/// compiles, and the metadata the pack records.
+///
+/// [`Request`] and the adapters that read a project for it (`fs::Packer` and
+/// `opendal::Packer`) all carry one.
+#[derive(Debug, Clone, Default)]
+pub struct Settings {
     /// The document model discovery compiles. HTML enables
     /// [`Feature::Html`](typst::Feature::Html) itself.
     pub target: Target,
@@ -55,6 +51,24 @@ pub struct Request {
     pub metadata: Option<Metadata>,
 }
 
+/// Everything one creation compiles over.
+#[derive(Debug, Clone)]
+pub struct Request {
+    /// The project files and entrypoint; all of them become pack files.
+    pub project: ProjectSnapshot,
+    /// Package trees available to discovery.
+    pub packages: package::Catalog,
+    /// Font containers available to discovery, in selection order. A lazy
+    /// entry is loaded only when a discovery compile sets text in it.
+    pub fonts: Vec<font::Entry>,
+    /// Packages the caller could not supply. A compile that imports one fails
+    /// at the import with the recorded reason; a cataloged tree takes
+    /// precedence.
+    pub package_failures: HashMap<PackageSpec, package::ReadFailure>,
+    /// What discovery compiles and the metadata the pack records.
+    pub settings: Settings,
+}
+
 impl Request {
     /// Creation of `project` with no packages, fonts, or variants, the paged
     /// target, and default options.
@@ -64,10 +78,7 @@ impl Request {
             packages: package::Catalog::default(),
             fonts: Vec::new(),
             package_failures: HashMap::new(),
-            target: Target::Paged,
-            options: Options::default(),
-            variants: Vec::new(),
-            metadata: None,
+            settings: Settings::default(),
         }
     }
 }
@@ -133,7 +144,7 @@ pub enum Error {
 /// calls. The caller owns the loop, so any source can back it:
 ///
 /// ```no_run
-/// use typst::syntax::package::PackageSpec;
+/// use typst_pack::typst::syntax::package::PackageSpec;
 /// use typst_pack::create::{Outcome, Request};
 /// use typst_pack::{Pack, ProjectSnapshot, create, package};
 ///
@@ -157,11 +168,12 @@ pub enum Error {
 /// }
 /// ```
 pub fn create(request: &Request) -> Result<Outcome, Error> {
-    let html = request.target == Target::Html;
+    let settings = &request.settings;
+    let html = settings.target == Target::Html;
     let mut issues = Vec::new();
-    let environments = std::iter::once(request.options.clone())
-        .chain(request.variants.iter().map(|inputs| {
-            let mut options = request.options.clone();
+    let environments = std::iter::once(settings.options.clone())
+        .chain(settings.variants.iter().map(|inputs| {
+            let mut options = settings.options.clone();
             options.inputs.extend(inputs.iter().cloned());
             options
         }))
@@ -192,11 +204,8 @@ pub fn create(request: &Request) -> Result<Outcome, Error> {
     for (index, environment) in environments.into_iter().enumerate() {
         let variant = index
             .checked_sub(1)
-            .map(|variant| &request.variants[variant]);
-        let fonts = request
-            .fonts
-            .iter()
-            .map(|entry| entry.container.fonts().to_vec());
+            .map(|variant| &settings.variants[variant]);
+        let fonts = request.fonts.iter().map(font::Entry::slots);
         let mut world = SourceWorld::new(
             loader.clone(),
             fonts,
@@ -206,7 +215,7 @@ pub fn create(request: &Request) -> Result<Outcome, Error> {
         let Warned {
             output,
             warnings: run_warnings,
-        } = compile_target(&world, request.target);
+        } = compile_target(&world, settings.target);
 
         // Observed from the requests the compiler made, not from what its
         // diagnostics said about them.
@@ -276,20 +285,21 @@ pub fn create(request: &Request) -> Result<Outcome, Error> {
         .collect();
     // One requirement per container, with the disposition of its first used
     // position: the same file may be supplied twice, for example from two
-    // font directories.
+    // font directories. A used face comes from a container that loaded.
     let mut digests = BTreeSet::new();
     let fonts = used_fonts
         .into_iter()
         .map(|position| &request.fonts[position])
-        .filter(|entry| digests.insert(entry.container.digest()))
-        .map(|entry| FontInput::Container {
-            container: entry.container.clone(),
-            embedded: entry.embedded,
+        .filter_map(|entry| Some((entry.container()?, entry.embedded)))
+        .filter(|(container, _)| digests.insert(container.digest()))
+        .map(|(container, embedded)| FontInput::Container {
+            container: container.clone(),
+            embedded,
         })
         .collect();
     let pack = Pack::with_dependencies(
         request.project.clone(),
-        request.metadata.clone(),
+        settings.metadata.clone(),
         packages,
         fonts,
     )?;

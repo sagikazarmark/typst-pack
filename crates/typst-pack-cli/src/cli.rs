@@ -5,11 +5,11 @@ use std::path::PathBuf;
 
 use clap::builder::{PossibleValuesParser, TypedValueParser};
 use clap::{Args, Parser, Subcommand, ValueEnum};
-use typst::Feature;
-use typst_kit::diagnostics::DiagnosticFormat;
 use typst_pack::compile::{OutputFormat, PageSelection};
 use typst_pack::create::Target;
-use typst_pdf::PdfStandard;
+use typst_pack::typst::Feature;
+use typst_pack::typst_kit::diagnostics::DiagnosticFormat;
+use typst_pack::typst_pdf::PdfStandard;
 
 const ENV_PATH_SEPARATOR: char = if cfg!(windows) { ';' } else { ':' };
 

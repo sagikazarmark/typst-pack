@@ -49,10 +49,22 @@ fn pack_paths(pack: &Pack) -> Vec<&str> {
     pack.files().map(|(path, _)| path).collect()
 }
 
-/// A packer that offers no host fonts.
-fn packer() -> fs::Packer {
-    fs::Packer {
+/// A host that offers no system fonts.
+fn host() -> fs::Host {
+    fs::Host {
         system_fonts: false,
+        ..fs::Host::default()
+    }
+}
+
+/// A packer over [`host`].
+fn packer() -> fs::Packer {
+    packing(host())
+}
+
+fn packing(host: fs::Host) -> fs::Packer {
+    fs::Packer {
+        host,
         ..fs::Packer::default()
     }
 }
@@ -307,10 +319,14 @@ fn a_missing_root_names_the_root() {
 }
 
 #[test]
-fn the_default_packer_reads_today_in_the_local_timezone() {
+fn the_default_packer_reads_no_clock_and_local_time_is_explicit() {
     let packer = fs::Packer::default();
+    assert_eq!(
+        packer.settings.options.document_time,
+        typst_pack::compile::DocumentTime::Absent
+    );
     assert!(matches!(
-        packer.options.document_time,
+        fs::local_time(),
         typst_pack::compile::DocumentTime::Local { .. }
     ));
 }
@@ -510,11 +526,11 @@ fn requiring(spec: &PackageSpec) -> Pack {
         .unwrap()
 }
 
-fn resolver(data: &Path, cache: &Path) -> fs::Packer {
-    fs::Packer {
+fn resolver(data: &Path, cache: &Path) -> fs::Host {
+    fs::Host {
         package_path: Some(data.into()),
         package_cache_path: Some(cache.into()),
-        ..packer()
+        ..host()
     }
 }
 
@@ -568,21 +584,24 @@ fn external_packages_resolve_from_the_package_path_for_compilation() {
     let packages = dir.path().join("packages");
     write_package(&packages, "kept", "#let mark = rect(width: 1pt)");
     let packer = fs::Packer {
-        package_path: Some(packages.clone()),
+        host: fs::Host {
+            package_path: Some(packages.clone()),
+            ..host()
+        },
         embed_packages: false,
         ..packer()
     };
     let pack = packer.pack(&project, "main.typ").unwrap().pack;
     assert!(!pack.package_requirements()[0].embedded);
 
-    let resolved = packer.resolve(&pack).unwrap();
+    let resolved = packer.host.resolve(&pack).unwrap();
     let mut request = compile::Request::new(pack.clone(), Output::new(OutputFormat::Svg));
     request.packages = resolved.packages;
     request.fonts = resolved.fonts;
     compile(&request).unwrap();
 
     std::fs::remove_dir_all(&packages).unwrap();
-    request.packages = packer.resolve(&pack).unwrap().packages;
+    request.packages = packer.host.resolve(&pack).unwrap().packages;
     assert!(matches!(
         compile(&request),
         Err(compile::Error::Unfulfilled(issues))
@@ -618,10 +637,10 @@ fn packing_contains_every_project_file_and_complete_packages() {
     let greet = write_package(&packages, "greet", "#let greet(name) = [Hello #name!]");
     std::fs::write(greet.join("unused.txt"), "complete package").unwrap();
 
-    let packed = fs::Packer {
+    let packed = packing(fs::Host {
         package_path: Some(packages),
-        ..packer()
-    }
+        ..host()
+    })
     .pack(&project, "main.typ")
     .unwrap();
 
@@ -646,9 +665,10 @@ fn packing_contains_every_project_file_and_complete_packages() {
 }
 
 #[test]
-fn one_packer_packs_several_projects_on_the_host_clock_by_default() {
+fn one_packer_packs_several_projects_at_the_local_time_it_is_given() {
     let dir = tempfile::tempdir().unwrap();
-    let packer = packer();
+    let mut packer = packer();
+    packer.settings.options.document_time = fs::local_time();
     for name in ["first", "second"] {
         let project = dir.path().join(name);
         write_tree(
@@ -689,11 +709,14 @@ fn the_target_inputs_and_document_time_drive_discovery_but_not_selection() {
     );
 
     let packed = fs::Packer {
-        target: create::Target::Html,
-        options: compile::Options {
-            inputs: vec![("pick".into(), Input::from("yes"))],
-            document_time: DocumentTime::UnixTimestamp(1_704_067_200),
-            ..compile::Options::default()
+        settings: create::Settings {
+            target: create::Target::Html,
+            options: compile::Options {
+                inputs: vec![("pick".into(), Input::from("yes"))],
+                document_time: DocumentTime::UnixTimestamp(1_704_067_200),
+                ..compile::Options::default()
+            },
+            ..create::Settings::default()
         },
         ..packer()
     }
@@ -729,15 +752,17 @@ fn the_package_cache_resolves_preview_packages_online_and_offline() {
     std::fs::create_dir(dir.path().join("data")).unwrap();
     let offline = resolver(&dir.path().join("data"), &dir.path().join("cache"));
     #[cfg(feature = "egress")]
-    let online = fs::Packer {
+    let online = fs::Host {
         download_packages: true,
         ..offline.clone()
     };
     #[cfg(not(feature = "egress"))]
     let online = offline.clone();
 
-    for packer in [offline, online] {
-        let packed = packer.pack(dir.path().join("project"), "main.typ").unwrap();
+    for host in [offline, online] {
+        let packed = packing(host)
+            .pack(dir.path().join("project"), "main.typ")
+            .unwrap();
         let (spec, tree) = packed.pack.packages().next().unwrap();
         assert_eq!(spec.to_string(), "@preview/cached:0.1.0");
         assert!(tree.file("lib.typ").is_some());
@@ -759,7 +784,7 @@ fn an_unavailable_universe_package_fails_at_its_import() {
     let empty = dir.path().join("empty");
     std::fs::create_dir(&empty).unwrap();
 
-    let result = resolver(&empty, &empty).pack(dir.path(), "main.typ");
+    let result = packing(resolver(&empty, &empty)).pack(dir.path(), "main.typ");
 
     let Err(fs::Error::Create(error)) = result else {
         panic!("an unresolvable package did not fail discovery");
@@ -808,14 +833,13 @@ mod fonts {
         let dir = tempfile::tempdir().unwrap();
         write_tree(dir.path(), &[("main.typ", "#html.frame[Hello]")]);
 
-        let packed = fs::Packer {
-            target: create::Target::Html,
+        let mut packer = fs::Packer {
             embed_fonts: true,
             include_typst_embedded_fonts: true,
             ..packer()
-        }
-        .pack(dir.path(), "main.typ")
-        .unwrap();
+        };
+        packer.settings.target = create::Target::Html;
+        let packed = packer.pack(dir.path(), "main.typ").unwrap();
 
         assert!(embeds_any(&packed.pack));
     }
@@ -836,10 +860,12 @@ mod fonts {
         std::fs::write(dir.path().join("fonts/font.ttf"), &data).unwrap();
 
         let packed = fs::Packer {
-            font_paths: vec![dir.path().join("fonts")],
-            typst_embedded_fonts: false,
             embed_fonts: true,
-            ..packer()
+            ..packing(fs::Host {
+                font_paths: vec![dir.path().join("fonts")],
+                typst_embedded_fonts: false,
+                ..host()
+            })
         }
         .pack(dir.path().join("project"), "main.typ")
         .unwrap();
@@ -867,9 +893,11 @@ mod fonts {
 
         // Typst ships the bytes too, unembedded, and the path is listed twice.
         let packed = fs::Packer {
-            font_paths: vec![dir.path().join("fonts"), dir.path().join("fonts")],
             embed_fonts: true,
-            ..packer()
+            ..packing(fs::Host {
+                font_paths: vec![dir.path().join("fonts"), dir.path().join("fonts")],
+                ..host()
+            })
         }
         .pack(dir.path().join("project"), "main.typ")
         .unwrap();
@@ -878,6 +906,97 @@ mod fonts {
         assert_eq!(requirements.len(), 1);
         assert_eq!(requirements[0].digest, Digest::of(&data));
         assert!(requirements[0].embedded);
+    }
+
+    #[test]
+    fn the_font_byte_limit_bounds_the_fonts_used_not_the_fonts_offered() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut containers = typst_pack::font::embedded();
+        let unused = containers.next().unwrap();
+        let used = containers
+            .find(|container| container.faces()[0].family != unused.faces()[0].family)
+            .unwrap();
+        let family = &used.faces()[0].family;
+        write_tree(
+            dir.path(),
+            &[(
+                "project/main.typ",
+                &format!("#set text(font: \"{family}\")\nSelected"),
+            )],
+        );
+        let fonts = dir.path().join("fonts");
+        std::fs::create_dir(&fonts).unwrap();
+        // The unused font is scanned first.
+        std::fs::write(fonts.join("a-unused.ttf"), unused.data()).unwrap();
+        std::fs::write(fonts.join("b-used.ttf"), used.data()).unwrap();
+
+        // Room for the one font the document sets text in, not for both.
+        let packed = fs::Packer {
+            embed_fonts: true,
+            ..packing(fs::Host {
+                font_paths: vec![fonts],
+                typst_embedded_fonts: false,
+                font_limits: ReadLimits {
+                    max_total_bytes: used.data().len() as u64,
+                    ..ReadLimits::default()
+                },
+                ..host()
+            })
+        }
+        .pack(dir.path().join("project"), "main.typ")
+        .unwrap();
+
+        let requirements = packed.pack.font_requirements();
+        assert_eq!(requirements.len(), 1);
+        assert_eq!(requirements[0].digest, used.digest());
+        assert!(packed.skipped_fonts.is_empty());
+    }
+
+    #[test]
+    fn resolving_reads_the_fonts_of_a_required_family_before_any_other() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut containers = typst_pack::font::embedded();
+        let other = containers.next().unwrap();
+        let required = containers
+            .find(|container| container.faces()[0].family != other.faces()[0].family)
+            .unwrap();
+        let family = &required.faces()[0].family;
+        write_tree(
+            dir.path(),
+            &[(
+                "project/main.typ",
+                &format!("#set text(font: \"{family}\")\nSelected"),
+            )],
+        );
+        let fonts = dir.path().join("fonts");
+        std::fs::create_dir(&fonts).unwrap();
+        // The other font is scanned first.
+        std::fs::write(fonts.join("a-other.ttf"), other.data()).unwrap();
+        std::fs::write(fonts.join("b-required.ttf"), required.data()).unwrap();
+        let host = fs::Host {
+            font_paths: vec![fonts],
+            typst_embedded_fonts: false,
+            ..host()
+        };
+        let pack = packing(host.clone())
+            .pack(dir.path().join("project"), "main.typ")
+            .unwrap()
+            .pack;
+
+        // Room to read the required font, and so not the other one before it.
+        let resolved = fs::Host {
+            font_limits: ReadLimits {
+                max_total_bytes: required.data().len() as u64,
+                ..ReadLimits::default()
+            },
+            ..host
+        }
+        .resolve(&pack)
+        .unwrap();
+
+        let digests = resolved.fonts.iter().map(|font| font.digest());
+        assert_eq!(digests.collect::<Vec<_>>(), [required.digest()]);
+        assert!(resolved.skipped_fonts.is_empty());
     }
 
     #[cfg(unix)]
@@ -891,9 +1010,9 @@ mod fonts {
         // A scan would report this broken font as skipped.
         std::os::unix::fs::symlink("missing.ttf", fonts.join("broken.ttf")).unwrap();
 
-        let resolved = fs::Packer {
+        let resolved = fs::Host {
             font_paths: vec![fonts],
-            ..packer()
+            ..host()
         }
         .resolve(&pack)
         .unwrap();
@@ -916,8 +1035,8 @@ mod fonts {
         std::fs::write(fonts.join("font.ttf"), &data).unwrap();
 
         // Room for the explicit path's one file but not for a system font
-        // directory: whatever the host has is read after the explicit path.
-        let resolved = fs::Packer {
+        // directory: whatever the host has is scanned after the explicit path.
+        let resolved = fs::Host {
             font_paths: vec![fonts],
             system_fonts: true,
             typst_embedded_fonts: false,
@@ -925,7 +1044,7 @@ mod fonts {
                 max_entries: 1,
                 ..ReadLimits::default()
             },
-            ..packer()
+            ..host()
         }
         .resolve(&pack)
         .unwrap();
@@ -947,7 +1066,7 @@ mod fonts {
         ));
 
         // The fonts the packer offered were Typst's own, declared externally.
-        let resolved = packer.resolve(&pack).unwrap();
+        let resolved = packer.host.resolve(&pack).unwrap();
         assert!(resolved.packages.is_empty());
         let digests = resolved.fonts.iter().map(|font| font.digest());
         let required = pack.font_requirements().iter().map(|r| r.digest);

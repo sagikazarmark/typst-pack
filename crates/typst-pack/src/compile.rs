@@ -427,8 +427,8 @@ pub fn compile(request: &Request) -> Result<Compiled, Error> {
         .iter()
         .map(
             |requirement| match pack.shared_font_data(&requirement.digest) {
-                Some(data) => Font::iter(data.to_typst()).collect(),
-                None => fonts[&requirement.digest].fonts().to_vec(),
+                Some(data) => font::loaded_slots(&Font::iter(data.to_typst()).collect::<Vec<_>>()),
+                None => font::loaded_slots(fonts[&requirement.digest].fonts()),
             },
         )
         .collect::<Vec<_>>();

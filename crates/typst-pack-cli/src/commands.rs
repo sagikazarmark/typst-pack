@@ -12,15 +12,15 @@ use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 
 use clap::Parser;
-use typst::WorldExt;
-use typst::diag::SourceDiagnostic;
-use typst::syntax::Span;
-use typst_kit::diagnostics::DiagnosticFormat;
-use typst_kit::diagnostics::termcolor::{
-    Color, ColorChoice, ColorSpec, StandardStream, WriteColor,
-};
 use typst_pack::archive::{self, DecodeLimits};
 use typst_pack::compile::{CreationTimestamp, DocumentTime, Input, Options};
+use typst_pack::typst::WorldExt;
+use typst_pack::typst::diag::SourceDiagnostic;
+use typst_pack::typst::syntax::Span;
+use typst_pack::typst_kit::diagnostics::DiagnosticFormat;
+use typst_pack::typst_kit::diagnostics::termcolor::{
+    Color, ColorChoice, ColorSpec, StandardStream, WriteColor,
+};
 use typst_pack::{Pack, Sources, fs};
 
 use crate::cli::{AutomationArgs, Cli, Command, CompilationArgs, FontArgs, PackageArgs};
@@ -86,7 +86,12 @@ impl Terminal {
         diagnostics: impl IntoIterator<Item = &'a SourceDiagnostic>,
     ) {
         let mut stream = StandardStream::stderr(self.color);
-        let _ = typst_kit::diagnostics::emit(&mut stream, sources, diagnostics, self.format);
+        let _ = typst_pack::typst_kit::diagnostics::emit(
+            &mut stream,
+            sources,
+            diagnostics,
+            self.format,
+        );
     }
 }
 
@@ -266,8 +271,8 @@ fn compile_options(
 }
 
 /// The host fonts and packages the arguments select.
-fn packer(fonts: &FontArgs, packages: &PackageArgs, cert: Option<PathBuf>) -> fs::Packer {
-    fs::Packer {
+fn host(fonts: &FontArgs, packages: &PackageArgs, cert: Option<PathBuf>) -> fs::Host {
+    fs::Host {
         font_paths: fonts.font_paths.clone(),
         system_fonts: !fonts.ignore_system_fonts,
         typst_embedded_fonts: !fonts.ignore_embedded_fonts,
@@ -275,7 +280,7 @@ fn packer(fonts: &FontArgs, packages: &PackageArgs, cert: Option<PathBuf>) -> fs
         package_cache_path: packages.package_cache_path.clone(),
         download_packages: !packages.offline,
         certificate: cert,
-        ..fs::Packer::default()
+        ..fs::Host::default()
     }
 }
 
@@ -313,9 +318,9 @@ impl Timings {
 fn locate(sources: &Sources, span: Span) -> Option<(String, u32)> {
     let id = span.id()?;
     let start = sources.range(span)?.start;
-    let line = match typst::World::source(sources, id) {
+    let line = match typst_pack::typst::World::source(sources, id) {
         Ok(source) => source.lines().byte_to_line(start)?,
-        Err(_) => typst::World::file(sources, id)
+        Err(_) => typst_pack::typst::World::file(sources, id)
             .ok()?
             .lines()
             .ok()?

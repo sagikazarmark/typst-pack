@@ -669,10 +669,7 @@ fn every_face_of_a_collection_is_available_to_compilation() {
                   #if sys.inputs.at(\"bold\", default: \"no\") == \"yes\" [*Text*] else [Text]";
     let project = ProjectSnapshot::new("main.typ", [("main.typ", source)]).unwrap();
     let mut request = create::Request::new(project);
-    request.fonts = vec![font::Entry {
-        container,
-        embedded: true,
-    }];
+    request.fonts = vec![font::Entry::new(container, true)];
     let Ok(create::Outcome::Created(created)) = create(&request) else {
         panic!("creation needs no packages");
     };

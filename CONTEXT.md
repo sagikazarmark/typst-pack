@@ -82,7 +82,15 @@ requires the union of what any compile used.
 **Adapter**:
 The part of typst-pack that reads projects, packages, and fonts from one kind
 of source and writes packs and outputs to it, around a core that does no I/O:
-the filesystem packer and the OpenDAL assembler.
+the filesystem packer and the OpenDAL packer.
+
+**Host**:
+Where a machine keeps the fonts and packages typst-pack may use: system and
+configured font directories, Typst's embedded fonts, the local package
+directory, and the package cache. The filesystem packer discovers a project's
+dependencies in a host, and compiling a pack takes its external requirements
+from one. Fonts are offered from a host without being read; only a font a
+document uses is loaded.
 
 **Egress**:
 Network access to download packages from the Typst Universe registry. Only an
@@ -102,9 +110,10 @@ artifact per selected page, numbered by its page in the source document.
 
 **Document time**:
 The explicit value used for Typst's `datetime.today()`: absent, a fixed date,
-or a Unix timestamp read in UTC or at a local UTC offset. Compilation never
-reads the wall clock; the filesystem packer and the CLI capture the host's
-local time when no timestamp is given, as Typst does.
+or a Unix timestamp read in UTC or at a local UTC offset. The library never
+reads the wall clock on its own, so the document time is absent until a caller
+sets it; the CLI captures the host's local time when no timestamp is given, as
+Typst does.
 
 **Digest, pack identity, compilation identity**:
 A digest is SHA-256 written `sha256:<hex>`. The pack identity digests the

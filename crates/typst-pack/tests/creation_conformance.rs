@@ -200,7 +200,7 @@ fn resume(
     reversed: bool,
     mut supply: impl FnMut(&mut create::Request, &Package),
 ) -> Run {
-    request.options.document_time = DOCUMENT_TIME;
+    request.settings.options.document_time = DOCUMENT_TIME;
     let mut run = Run::default();
     let record = |run: &mut Run, request: &create::Request| {
         let failures = request.package_failures.iter();
@@ -243,10 +243,7 @@ fn create_directly(fixture: &Fixture) -> Run {
     let mut request = create::Request::new(ProjectSnapshot::new("main.typ", files).unwrap());
     for (data, embedded, _) in &fixture.fonts {
         let container = font::Container::new(data.clone()).unwrap();
-        request.fonts.push(font::Entry {
-            container,
-            embedded: *embedded,
-        });
+        request.fonts.push(font::Entry::new(container, *embedded));
     }
     resume(fixture, request, false, |request, package| {
         let tree = match &package.source {
@@ -379,7 +376,7 @@ fn create_on_opendal(fixture: &Fixture, reversed: bool) -> Run {
 /// a package path, and one directory per scanned font container.
 #[cfg(feature = "fs")]
 fn create_on_filesystem(fixture: &Fixture) -> Run {
-    use typst_pack::{compile, fs};
+    use typst_pack::fs;
 
     let dir = tempfile::tempdir().unwrap();
     let write = |path: std::path::PathBuf, data: &[u8]| {
@@ -405,19 +402,19 @@ fn create_on_filesystem(fixture: &Fixture) -> Run {
     }
 
     let mut packer = fs::Packer {
-        package_path: Some(packages),
-        system_fonts: false,
-        typst_embedded_fonts: false,
-        embed_packages: fixture.packages.iter().all(|package| package.embedded),
-        options: compile::Options {
-            document_time: DOCUMENT_TIME,
-            ..Default::default()
+        host: fs::Host {
+            package_path: Some(packages),
+            system_fonts: false,
+            typst_embedded_fonts: false,
+            ..fs::Host::default()
         },
+        embed_packages: fixture.packages.iter().all(|package| package.embedded),
         ..fs::Packer::default()
     };
+    packer.settings.options.document_time = DOCUMENT_TIME;
     for (index, (data, embedded, typst)) in fixture.fonts.iter().enumerate() {
         if *typst {
-            packer.typst_embedded_fonts = true;
+            packer.host.typst_embedded_fonts = true;
             packer.include_typst_embedded_fonts = *embedded;
             continue;
         }
@@ -430,7 +427,7 @@ fn create_on_filesystem(fixture: &Fixture) -> Run {
             "font.ttf"
         };
         write(directory.join(name), data);
-        packer.font_paths.push(directory);
+        packer.host.font_paths.push(directory);
     }
 
     let run = Run::default();

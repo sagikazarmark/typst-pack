@@ -1,17 +1,27 @@
-//! Reading fonts from the host.
+//! Finding fonts on the host.
 //!
-//! Font directories are host configuration, so reading them is lenient:
+//! Font directories are scanned, not read: each font file is memory-mapped
+//! for the metadata Typst selects fonts by, as Typst's own font scan does, and
+//! becomes a lazy [`font::Entry`] whose bytes are read only when a compile
+//! sets text in it or a pack requires it. So the cost of a scan follows the
+//! number of fonts, and the memory held follows the fonts actually used.
+//!
+//! Font directories are host configuration, so scanning them is lenient:
 //! symbolic links are followed wherever they lead, and an unreadable
 //! directory, unreadable file, file over the per-file limit, or unparseable
-//! font is skipped and reported rather than failing the whole read. When a
-//! directory exceeds the entry or total byte limit, the rest of it is skipped
-//! and reported. Only an explicitly configured directory that cannot be
-//! opened fails the read.
+//! font is skipped and reported rather than failing the scan. When a
+//! directory exceeds the entry limit, the rest of it is skipped and reported.
+//! A font that cannot be read when it is needed, or whose bytes would pass
+//! the total byte limit, is unavailable and reported the same way. Only an
+//! explicitly configured directory that cannot be opened fails the scan.
 
 use std::path::{Path, PathBuf};
+use std::sync::{Arc, Mutex};
+
+use typst::text::FontInfo;
 
 use super::Error;
-use super::walk::{Kind, Root, Walker};
+use super::walk::{Kind, Root, Walker, read_bounded};
 use crate::{ReadLimits, font};
 
 /// Where fonts are read from, and whether a created pack embeds them.
@@ -25,30 +35,94 @@ pub(crate) enum FontSource {
     Directory { path: PathBuf, embedded: bool },
 }
 
-/// Reads fonts from the sources in order, and from each directory in
-/// lexical path order. Returns the containers read and the files and
-/// directories that were skipped.
+/// One font container a source offers.
+pub(crate) struct Offered {
+    pub(crate) entry: font::Entry,
+    /// The canonical path and size of a scanned file, whose entry is lazy;
+    /// `None` for a container already in memory.
+    pub(crate) file: Option<(PathBuf, u64)>,
+}
+
+/// The font files and directories one scan left out, including the fonts
+/// its lazy entries fail to load afterwards.
+pub(crate) struct Skipped {
+    scan: Vec<Error>,
+    reads: Arc<Reads>,
+}
+
+impl Skipped {
+    /// Everything skipped so far: by the scan in walk order, then unparseable
+    /// fonts, then failed loads.
+    pub(crate) fn finish(self) -> Vec<Error> {
+        let mut skipped = self.scan;
+        skipped.append(&mut self.reads.skipped.lock().expect("font read lock poisoned"));
+        skipped
+    }
+}
+
+/// The byte budget and failures shared by the lazy entries of one scan.
+struct Reads {
+    limits: ReadLimits,
+    total_bytes: Mutex<u64>,
+    skipped: Mutex<Vec<Error>>,
+}
+
+impl Reads {
+    /// Reads one scanned font file within the limits. `path` names it in
+    /// errors.
+    fn read(&self, canonical: &Path, path: &Path) -> Result<font::Container, Error> {
+        let file = std::fs::File::open(canonical).map_err(|source| Error::Io {
+            path: path.to_owned(),
+            source,
+        })?;
+        // Held while reading, so concurrent loads cannot overrun the total.
+        let mut total_bytes = self.total_bytes.lock().expect("font read lock poisoned");
+        let bytes = read_bounded(file, path, self.limits, &mut total_bytes)?;
+        font::Container::new(bytes).ok_or_else(|| Error::InvalidFont {
+            path: path.to_owned(),
+        })
+    }
+}
+
+/// Scans the sources in order, and each directory in lexical path order.
+/// Returns what they offer and what was skipped.
+///
+/// `limits` is shared by every directory: `max_entries` bounds the font
+/// files scanned, `max_file_bytes` each one, and `max_total_bytes` the bytes
+/// of the fonts loaded afterwards.
 pub(crate) fn read_fonts(
     sources: Vec<FontSource>,
     limits: ReadLimits,
-) -> Result<(Vec<font::Entry>, Vec<Error>), Error> {
+) -> Result<(Vec<Offered>, Skipped), Error> {
+    let reads = Arc::new(Reads {
+        limits,
+        total_bytes: Mutex::new(0),
+        skipped: Mutex::new(Vec::new()),
+    });
     let mut walker = Walker::lenient(limits);
-    let mut entries = Vec::new();
+    let mut offered = Vec::new();
     let mut invalid = Vec::new();
     for source in sources {
         let (roots, embedded) = match source {
             FontSource::System { embedded } => (system_font_roots(), embedded),
             #[cfg(feature = "embedded-fonts")]
             FontSource::Typst { embedded } => {
-                entries.extend(font::embedded().map(|container| font::Entry {
-                    container,
-                    embedded,
+                offered.extend(font::embedded().map(|container| Offered {
+                    entry: font::Entry::new(container, embedded),
+                    file: None,
                 }));
                 continue;
             }
             FontSource::Directory { path, embedded } => {
                 let root = Root::open(&path)?;
-                read_root(&mut walker, &root, embedded, &mut entries, &mut invalid);
+                scan_root(
+                    &mut walker,
+                    &root,
+                    embedded,
+                    &reads,
+                    &mut offered,
+                    &mut invalid,
+                );
                 continue;
             }
         };
@@ -63,42 +137,76 @@ pub(crate) fn read_fonts(
                     continue;
                 }
             };
-            read_root(&mut walker, &root, embedded, &mut entries, &mut invalid);
+            scan_root(
+                &mut walker,
+                &root,
+                embedded,
+                &reads,
+                &mut offered,
+                &mut invalid,
+            );
         }
     }
-    let mut skipped = walker.skipped;
-    skipped.extend(invalid);
-    Ok((entries, skipped))
+    let mut scan = walker.skipped;
+    scan.extend(invalid);
+    Ok((offered, Skipped { scan, reads }))
 }
 
-/// Reads the fonts beneath one root. A lenient walk stops only at the entry or
-/// total byte limit, which skips the rest of this root.
-fn read_root(
+/// Scans the fonts beneath one root. A lenient walk stops only at the entry
+/// limit, which skips the rest of this root.
+fn scan_root(
     walker: &mut Walker,
     root: &Root,
     embedded: bool,
-    entries: &mut Vec<font::Entry>,
+    reads: &Arc<Reads>,
+    offered: &mut Vec<Offered>,
     invalid: &mut Vec<Error>,
 ) {
-    let walked = walker.walk(
+    let walked = walker.walk_files(
         root,
         |relative, kind| Ok(kind == Kind::Dir || is_font_file(relative)),
-        |relative, bytes| {
-            match font::Container::new(bytes) {
-                Some(container) => entries.push(font::Entry {
-                    container,
-                    embedded,
-                }),
-                None => invalid.push(Error::InvalidFont {
-                    path: root.path.join(relative),
-                }),
+        |relative, canonical, size| {
+            let path = root.path.join(relative);
+            let faces = face_infos(canonical).map_err(|source| Error::Io {
+                path: path.clone(),
+                source,
+            })?;
+            if faces.is_empty() {
+                invalid.push(Error::InvalidFont { path });
+                return Ok(());
             }
+            let (reads, file) = (reads.clone(), canonical.to_owned());
+            let load = move || match reads.read(&file, &path) {
+                Ok(container) => Some(container),
+                Err(error) => {
+                    let mut skipped = reads.skipped.lock().expect("font read lock poisoned");
+                    skipped.push(error);
+                    None
+                }
+            };
+            offered.push(Offered {
+                entry: font::Entry::lazy(faces, load, embedded),
+                file: Some((canonical.to_owned(), size)),
+            });
             Ok(())
         },
     );
     if let Err(error) = walked {
         walker.skipped.push(error);
     }
+}
+
+/// The index and selection metadata of each face of a font file Typst can
+/// read, without reading the file: it is memory-mapped, so only the tables
+/// the metadata comes from are paged in.
+fn face_infos(path: &Path) -> std::io::Result<Vec<(u32, FontInfo)>> {
+    let mut database = fontdb::Database::new();
+    database.load_font_file(path)?;
+    let faces = database.faces().filter_map(|face| {
+        let info = database.with_face_data(face.id, FontInfo::new)??;
+        Some((face.index, info))
+    });
+    Ok(faces.collect())
 }
 
 fn is_font_file(path: &Path) -> bool {
@@ -217,12 +325,23 @@ mod tests {
     #[cfg(feature = "embedded-fonts")]
     use crate::Digest;
 
+    /// Scans the sources and loads every font they offer, in order.
+    fn read_all(
+        sources: Vec<FontSource>,
+        limits: ReadLimits,
+    ) -> Result<(Vec<font::Entry>, Vec<Error>), Error> {
+        let (offered, skipped) = read_fonts(sources, limits)?;
+        let entries = offered.into_iter().map(|offered| offered.entry);
+        let loaded = entries.filter(|entry| entry.container().is_some());
+        Ok((loaded.collect(), skipped.finish()))
+    }
+
     fn read_directory(
         root: &Path,
         limits: ReadLimits,
     ) -> Result<(Vec<font::Entry>, Vec<Error>), Error> {
         let path = root.to_owned();
-        read_fonts(
+        read_all(
             vec![FontSource::Directory {
                 path,
                 embedded: false,
@@ -266,7 +385,7 @@ mod tests {
             path: root.clone(),
             embedded,
         };
-        let (entries, skipped) = read_fonts(
+        let (entries, skipped) = read_all(
             vec![
                 directory(false),
                 FontSource::Typst { embedded: true },
@@ -279,7 +398,7 @@ mod tests {
         let typst = font::embedded().count();
         let summary = entries
             .iter()
-            .map(|entry| (entry.container.digest(), entry.embedded))
+            .map(|entry| (entry.container().unwrap().digest(), entry.embedded))
             .collect::<Vec<_>>();
         assert_eq!(summary.len(), typst + 4);
         assert_eq!(
@@ -320,7 +439,7 @@ mod tests {
                 embedded: false,
             };
             let (entries, skipped) =
-                read_fonts(vec![directory(&first), directory(&second)], limits).unwrap();
+                read_all(vec![directory(&first), directory(&second)], limits).unwrap();
             let skipped = skipped
                 .iter()
                 .map(|error| match error {
@@ -339,26 +458,33 @@ mod tests {
         assert_eq!(found, 3);
         assert_eq!(skipped, [(second.join("a.ttf"), "file bytes")]);
 
-        // An exceeded entry or total limit skips the rest of a root.
+        // An exceeded entry limit skips the rest of a root.
         let (found, skipped) = read(ReadLimits {
             max_entries: 3,
             ..ReadLimits::default()
         });
         assert_eq!(found, 3);
         assert_eq!(skipped, [(second.join("b.ttf"), "entries")]);
+        // The total bounds the fonts loaded, each on its own.
         let (found, skipped) = read(ReadLimits {
             max_total_bytes: 2 * size,
             ..ReadLimits::default()
         });
         assert_eq!(found, 2);
-        assert_eq!(skipped, [(second.join("a.ttf"), "total bytes")]);
+        assert_eq!(
+            skipped,
+            [
+                (second.join("a.ttf"), "total bytes"),
+                (second.join("b.ttf"), "total bytes")
+            ]
+        );
 
         let empty = ReadLimits {
             max_entries: 0,
             max_file_bytes: 0,
             max_total_bytes: 0,
         };
-        let (entries, _) = read_fonts(vec![FontSource::Typst { embedded: false }], empty).unwrap();
+        let (entries, _) = read_all(vec![FontSource::Typst { embedded: false }], empty).unwrap();
         assert!(!entries.is_empty());
     }
 
@@ -456,7 +582,7 @@ mod tests {
         let identity = Digest::of(&data);
         let found = entries
             .iter()
-            .filter(|entry| entry.container.digest() == identity)
+            .filter(|entry| entry.container().unwrap().digest() == identity)
             .count();
         assert_eq!(found, if unreadable { 2 } else { 3 });
         assert!(matches!(&skipped[0], Error::BrokenSymlink { .. }));

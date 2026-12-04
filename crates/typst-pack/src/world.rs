@@ -10,7 +10,7 @@ use typst::diag::{FileError, FileResult, PackageError};
 use typst::foundations::{Bytes, Datetime, Duration};
 use typst::syntax::package::PackageSpec;
 use typst::syntax::{FileId, RootedPath, Source, VirtualPath, VirtualRoot};
-use typst::text::{Font, FontBook};
+use typst::text::{Font, FontBook, FontInfo};
 use typst::utils::LazyHash;
 use typst::{Library, World};
 use typst_kit::datetime::Time;
@@ -18,6 +18,7 @@ use typst_kit::files::{FileLoader, FileStore};
 use typst_kit::fonts::FontStore;
 
 use crate::compile::{DocumentTime, RequestIssue};
+use crate::font::Slot;
 use crate::package::{ReadFailure, Tree};
 use crate::project::ProjectSnapshot;
 
@@ -108,7 +109,7 @@ impl SourceWorld {
     /// A world whose fonts are the faces of `containers`, in order.
     pub(crate) fn new(
         loader: Loader,
-        containers: impl IntoIterator<Item = Vec<Font>>,
+        containers: impl IntoIterator<Item = Vec<(Slot, FontInfo)>>,
         library: Library,
         clock: Clock,
     ) -> Self {
@@ -117,10 +118,9 @@ impl SourceWorld {
         let mut fonts = FontStore::new();
         let mut positions = Vec::new();
         for (position, faces) in containers.into_iter().enumerate() {
-            for font in faces {
+            for face in faces {
                 positions.push(position);
-                let info = font.info().clone();
-                fonts.push((font, info));
+                fonts.push(face);
             }
         }
         Self {

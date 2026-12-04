@@ -85,7 +85,8 @@ pub(crate) struct Walker {
 
 /// One walk beneath a root: decides with `select`, from the root-relative
 /// path and resolved kind, whether a directory is descended or a file is
-/// read, and hands each read file to `take`.
+/// taken, and hands each taken file's root-relative path, canonical path, and
+/// open handle to `take`.
 struct Walk<'a, S, T> {
     walker: &'a mut Walker,
     root: &'a Root,
@@ -146,8 +147,8 @@ impl Walker {
             root,
             stack: vec![root.canonical.clone()],
             select: |_: &Path, _| Ok(true),
-            take: |_, read| {
-                bytes = Some(read);
+            take: |walker: &mut Walker, relative: &Path, _: &Path, file| {
+                bytes = Some(walker.read_bounded(file, &root.path.join(relative))?);
                 Ok(())
             },
         };
@@ -155,49 +156,58 @@ impl Walker {
         Ok(bytes)
     }
 
-    /// Walks every entry beneath `root` in lexical order; see [`Walk`].
+    /// Walks every entry beneath `root` in lexical order, reading each
+    /// selected file within the limits; see [`Walk`].
     pub(crate) fn walk(
         &mut self,
         root: &Root,
         select: impl FnMut(&Path, Kind) -> Result<bool, Error>,
-        take: impl FnMut(PathBuf, Vec<u8>) -> Result<(), Error>,
+        mut take: impl FnMut(PathBuf, Vec<u8>) -> Result<(), Error>,
     ) -> Result<(), Error> {
         let mut walk = Walk {
             walker: self,
             root,
             stack: vec![root.canonical.clone()],
             select,
-            take,
+            take: |walker: &mut Walker, relative: &Path, _: &Path, file| {
+                let bytes = walker.read_bounded(file, &root.path.join(relative))?;
+                take(relative.to_owned(), bytes)
+            },
+        };
+        walk.dir(&root.dir, Path::new(""))
+    }
+
+    /// Walks every entry beneath `root` in lexical order without reading
+    /// file content: `take` receives each selected file's root-relative path,
+    /// canonical path, and size. A file over the per-file byte limit fails
+    /// as if it had been read; the total byte limit does not apply.
+    pub(crate) fn walk_files(
+        &mut self,
+        root: &Root,
+        select: impl FnMut(&Path, Kind) -> Result<bool, Error>,
+        mut take: impl FnMut(&Path, &Path, u64) -> Result<(), Error>,
+    ) -> Result<(), Error> {
+        let mut walk = Walk {
+            walker: self,
+            root,
+            stack: vec![root.canonical.clone()],
+            select,
+            take: |walker: &mut Walker, relative: &Path, canonical: &Path, file: File| {
+                let path = root.path.join(relative);
+                let size = match file.metadata() {
+                    Ok(metadata) => metadata.len(),
+                    Err(source) => return Err(Error::Io { path, source }),
+                };
+                LimitExceeded::check(size, walker.limits.max_file_bytes, FILE_BYTES)
+                    .map_err(|source| Error::Limit { path, source })?;
+                take(relative, canonical, size)
+            },
         };
         walk.dir(&root.dir, Path::new(""))
     }
 
     fn read_bounded(&mut self, file: File, path: &Path) -> Result<Vec<u8>, Error> {
-        let limits = self.limits;
-        let allowance = limits
-            .max_file_bytes
-            .min(limits.max_total_bytes.saturating_sub(self.total_bytes));
-        let mut bytes = Vec::new();
-        file.take(allowance.saturating_add(1))
-            .read_to_end(&mut bytes)
-            .map_err(|source| Error::Io {
-                path: path.to_owned(),
-                source,
-            })?;
-        let length = bytes.len() as u64;
-        let limit = |source| Error::Limit {
-            path: path.to_owned(),
-            source,
-        };
-        LimitExceeded::check(length, limits.max_file_bytes, FILE_BYTES).map_err(limit)?;
-        LimitExceeded::add(
-            &mut self.total_bytes,
-            length,
-            limits.max_total_bytes,
-            "total bytes",
-        )
-        .map_err(limit)?;
-        Ok(bytes)
+        read_bounded(file, path, self.limits, &mut self.total_bytes)
     }
 
     /// Records a failing entry in a lenient walk; anything else stops.
@@ -217,7 +227,7 @@ impl Walker {
 impl<S, T> Walk<'_, S, T>
 where
     S: FnMut(&Path, Kind) -> Result<bool, Error>,
-    T: FnMut(PathBuf, Vec<u8>) -> Result<(), Error>,
+    T: FnMut(&mut Walker, &Path, &Path, File) -> Result<(), Error>,
 {
     fn dir(&mut self, dir: &Dir, relative: &Path) -> Result<(), Error> {
         let listed = match list(dir) {
@@ -307,8 +317,7 @@ where
                     File::open_ambient(&canonical, ambient_authority())
                 }
                 .map_err(io)?;
-                let bytes = self.walker.read_bounded(file, &path)?;
-                (self.take)(relative.to_owned(), bytes)
+                (self.take)(self.walker, relative, &canonical, file)
             }
         }
     }
@@ -377,4 +386,34 @@ pub(crate) fn utf8_path(root: &Path, relative: &Path) -> Result<String, Error> {
         .ok_or_else(|| Error::NonUtf8Path {
             path: root.join(relative),
         })
+}
+
+/// Reads a whole file, failing when it passes the per-file byte limit or
+/// takes `total_bytes` past the total byte limit. `path` names the file in
+/// errors.
+pub(crate) fn read_bounded(
+    file: impl Read,
+    path: &Path,
+    limits: ReadLimits,
+    total_bytes: &mut u64,
+) -> Result<Vec<u8>, Error> {
+    let allowance = limits
+        .max_file_bytes
+        .min(limits.max_total_bytes.saturating_sub(*total_bytes));
+    let mut bytes = Vec::new();
+    file.take(allowance.saturating_add(1))
+        .read_to_end(&mut bytes)
+        .map_err(|source| Error::Io {
+            path: path.to_owned(),
+            source,
+        })?;
+    let length = bytes.len() as u64;
+    let limit = |source| Error::Limit {
+        path: path.to_owned(),
+        source,
+    };
+    LimitExceeded::check(length, limits.max_file_bytes, FILE_BYTES).map_err(limit)?;
+    LimitExceeded::add(total_bytes, length, limits.max_total_bytes, "total bytes")
+        .map_err(limit)?;
+    Ok(bytes)
 }
