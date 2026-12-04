@@ -786,28 +786,29 @@ fn compilation_result(source: &str) -> Vec<Artifact> {
         .artifacts
 }
 
-// --- Assembly ------------------------------------------------------------
+// --- Packing -------------------------------------------------------------
 
 #[cfg(feature = "package-reading")]
-mod assembly {
+mod packing {
     use typst_pack::create;
-    use typst_pack::opendal::{Assembler, Error, Operator, PackageSource};
+    use typst_pack::opendal::{Error, Operator, PackageSource, Packer};
 
     use super::{block_on, memory, package_manifest, put};
 
-    fn assembler(op: &Operator) -> Assembler {
-        let mut assembler = Assembler::new(op.clone(), "doc/", "main.typ");
-        assembler.packages = vec![
-            PackageSource::Trees {
-                operator: op.clone(),
-                prefix: "packages/".into(),
-            },
-            PackageSource::Registry {
-                operator: op.clone(),
-                prefix: "registry/".into(),
-            },
-        ];
-        assembler
+    fn packer(op: &Operator) -> Packer {
+        Packer {
+            packages: vec![
+                PackageSource::Trees {
+                    operator: op.clone(),
+                    prefix: "packages/".into(),
+                },
+                PackageSource::Registry {
+                    operator: op.clone(),
+                    prefix: "registry/".into(),
+                },
+            ],
+            ..Packer::default()
+        }
     }
 
     fn registry_archive(name: &str) -> Vec<u8> {
@@ -834,7 +835,7 @@ mod assembly {
     }
 
     #[test]
-    fn assembly_resumes_through_nested_package_reads() {
+    fn packing_resumes_through_nested_package_reads() {
         let op = memory();
         put(
             &op,
@@ -857,9 +858,9 @@ mod assembly {
             registry_archive("loud"),
         );
 
-        let assembled = block_on(assembler(&op).assemble()).unwrap();
+        let created = block_on(packer(&op).pack(&op, "doc/", "main.typ")).unwrap();
 
-        let specs = assembled
+        let specs = created
             .pack
             .package_requirements()
             .iter()
@@ -867,7 +868,7 @@ mod assembly {
             .collect::<Vec<_>>();
         assert_eq!(specs, ["@local/greet:1.0.0", "@preview/loud:1.0.0"]);
         assert_eq!(
-            assembled.pack.file("main.typ"),
+            created.pack.file("main.typ"),
             Some(b"#import \"@local/greet:1.0.0\": hello\n#hello()".as_slice())
         );
     }
@@ -882,10 +883,10 @@ mod assembly {
             package_manifest("big"),
         );
         put(&op, "packages/local/big/1.0.0/lib.typ", vec![b' '; 4096]);
-        let mut assembler = assembler(&op);
-        assembler.package_limits.max_file_bytes = 1024;
+        let mut packer = packer(&op);
+        packer.package_limits.max_file_bytes = 1024;
 
-        let error = block_on(assembler.assemble()).unwrap_err();
+        let error = block_on(packer.pack(&op, "doc/", "main.typ")).unwrap_err();
 
         assert!(matches!(&error, Error::Create(_)), "{error:?}");
         assert!(error.to_string().contains("file bytes"), "{error}");
@@ -896,7 +897,7 @@ mod assembly {
         let op = memory();
         put(&op, "doc/main.typ", "#import \"@local/missing:1.0.0\": x");
 
-        let error = block_on(assembler(&op).assemble()).unwrap_err();
+        let error = block_on(packer(&op).pack(&op, "doc/", "main.typ")).unwrap_err();
 
         match error {
             Error::Create(error) => match *error {

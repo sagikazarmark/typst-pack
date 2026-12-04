@@ -130,7 +130,7 @@ fonts a document uses, start from one of these:
 | --- | --- |
 | Pack a project directory from disk | [`fs::Packer`](https://docs.rs/typst-pack/latest/typst_pack/fs/struct.Packer.html) |
 | Pack in-memory files, supplying packages and fonts yourself | [`create`](https://docs.rs/typst-pack/latest/typst_pack/create/fn.create.html) |
-| Find a pack's external packages and fonts on disk | [`fs::Packer::resolve`](https://docs.rs/typst-pack/latest/typst_pack/fs/struct.Packer.html#method.resolve) |
+| Find a pack's external packages and fonts on disk | [`fs::Host::resolve`](https://docs.rs/typst-pack/latest/typst_pack/fs/struct.Host.html#method.resolve) |
 | Compile a pack | [`compile`](https://docs.rs/typst-pack/latest/typst_pack/compile/fn.compile.html) |
 | Read and write packs through object storage | [OpenDAL guide](https://github.com/sagikazarmark/typst-pack/blob/main/crates/typst-pack/docs/opendal-integration.md) |
 

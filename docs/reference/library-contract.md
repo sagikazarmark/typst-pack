@@ -3,6 +3,18 @@
 This page collects guarantees that are useful when integrating the Rust library.
 The [library guide](../guides/library.md) shows how to use it.
 
+## Typst
+
+The crate embeds one exact Typst release, `typst_pack::TYPST_VERSION`, and
+Typst's types are part of its API: package specifications, source
+diagnostics, features, datetimes, bytes, PDF standards, and the `World` that
+`Sources` implements. They are re-exported as `typst_pack::typst` and
+`typst_pack::typst_pdf` (and `typst_pack::typst_kit` with the `diagnostics`
+feature), so a caller names them without a Typst dependency of its own, which
+would have to resolve to the same exact release. Upgrading the embedded Typst
+changes those types and every compilation identity, so it is a breaking
+release of this crate.
+
 ## Pack and identities
 
 A `Pack` is valid only when its entrypoint, project paths, packages, and font
@@ -38,9 +50,19 @@ identity is a cache key across build configurations of one release.
 
 `create` reads one `create::Request`: a validated `ProjectSnapshot`, a
 `package::Catalog` and a list of `font::Entry` values that each say whether
-the dependency is embedded or external, failed package reads, the discovery
-target, options (inputs, document time, features), and input variants. It reads no files, uses
-no network, and consults no wall clock. It compiles the base options and then
+the dependency is embedded or external, failed package reads, and the
+`create::Settings` the adapters carry too: the discovery target, options
+(inputs, document time, features), input variants, and metadata. It does no
+I/O of its own, uses no network, and consults no wall clock. A `font::Entry`
+holds its container or, built with `font::Entry::lazy`, the faces' selection
+metadata and a loader: creation offers every face to Typst and calls the
+loader, at most once, only for a container a discovery compile sets text in,
+so a host can offer every font it has without reading them. A pack holds
+containers, so creation never selects by a listing that proved wrong: when a
+loader returns nothing, the entry counts as never offered, and when the
+container has other faces than the listed ones, it is offered by its own; in
+both cases the discovery compiles are repeated, and the pack is the one that
+creation over the corrected entries issues. It compiles the base options and then
 each variant with its inputs replacing or adding to the base inputs; the
 packages and font containers any of those compiles used become requirements.
 Project membership comes only from the snapshot, which the pack carries without
@@ -55,7 +77,9 @@ resolve the spans of every compile's warnings. A failed variant
 compile's errors carry a hint naming the variant's inputs. A container supplied
 at several font positions becomes one requirement with the disposition of the
 first position used. `fs::Packer::pack`
-and `opendal::Assembler` own the source-specific reading and retry loop.
+and `opendal::Packer::pack` own the source-specific reading and retry loop;
+both take where the project is and its entrypoint, and carry the same
+`create::Settings`.
 
 Compilation receives external dependencies as `compile::Request::packages`
 (trees under their specifications) and `compile::Request::fonts` (containers).
@@ -63,7 +87,7 @@ Each external requirement uses the supplied tree or container whose digest
 matches; others are ignored and never reach Typst. A requirement with no
 match, or whose specification was supplied only with other bytes, is a
 `compile::Error::Unfulfilled` naming the package specification or the font
-families. `fs::Packer::resolve` finds them in the configured package
+families. `fs::Host::resolve` finds them in the configured package
 directories and font sources.
 
 ## Environment independence
@@ -74,8 +98,10 @@ the network. `DocumentTime`, `sys.inputs`, features, and output controls are
 explicit request values. Without a requested offset, `datetime.today()` reads a
 `DocumentTime::UnixTimestamp` in UTC (as Typst's `--creation-timestamp`) and a
 `DocumentTime::Local` at the UTC offset it carries (as Typst's system clock;
-the CLI uses it when no timestamp is given); a requested offset shifts either
-instant. `DocumentTime::Fixed` is reduced to its date and must have one. A
+`fs::local_time` captures it, and the CLI uses it when no timestamp is
+given); a requested offset shifts either instant. No request, packer, or
+`Default` reads the clock: the document time is `DocumentTime::Absent` until
+the caller sets it. `DocumentTime::Fixed` is reduced to its date and must have one. A
 project file of the pack never changes between
 compilations; per-recipient data is an input instead. `Input::Str` values
 appear in `sys.inputs` as Typst strings and `Input::Bytes` values as Typst
@@ -98,6 +124,10 @@ RSS, allocator overhead, compiler internals, elapsed time, or aggregate
 concurrency between independent operations.
 
 ## Filesystem adapter
+
+`fs::Host` names where the host keeps fonts and packages; `fs::Packer` holds
+one, with the creation policy and `create::Settings`, and `fs::Host::resolve`
+uses the same one for a pack's external requirements.
 
 Project, package, and font readers share one bounded walker. It lists each
 directory through the handle of its parent and takes `ReadLimits` (entries,
@@ -122,18 +152,40 @@ Project membership comes from the root `.typkignore` policy, applied with
 gitignore semantics before any refusal, so an excluded entry is never examined;
 nested policy files are ordinary project files.
 
-Font directories are host configuration. Links are followed wherever they
+Font directories are host configuration, and they are scanned rather than
+read. Each font file is memory-mapped for the metadata Typst selects fonts
+by, as Typst's own font scan does, and offered to creation as a lazy
+`font::Entry`; its bytes are read, and its digest computed, only when a
+discovery compile sets text in it or a pack requires it. The cost of packing
+therefore follows the number of fonts installed, and the memory held follows
+the fonts a document uses. The font `ReadLimits` are shared by every font
+directory of one operation: `max_entries` bounds the font files scanned,
+`max_file_bytes` each font file, and `max_total_bytes` the fonts actually
+read.
+
+Links are followed wherever they
 lead, only files with a font extension are considered, and an unreadable
 directory or file, an unsupported entry, a file over the per-file limit, or an
 unparseable font is skipped and reported in `fs::Packed::skipped_fonts` (or
-`fs::Resolved::skipped_fonts`) instead of failing the read. A directory that
-reaches the entry or total byte limit has the rest of it skipped and reported
-the same way. Only an explicitly configured font path that cannot be opened
-fails the read. A container several sources offer is passed to creation once,
-embedded when any of those sources embeds it. Resolving takes Typst's
+`fs::Resolved::skipped_fonts`) instead of failing the scan. A directory that
+reaches the entry limit has the rest of it skipped, and a font that cannot be
+read when it is needed, or that would pass the total byte limit, counts as
+never offered, and discovery is repeated without it; both are reported the
+same way. Only an
+explicitly configured font path that cannot be opened
+fails the scan. A container several sources offer is passed to creation once,
+embedded when any of those sources embeds it: a font file is the same
+container as an earlier one with the same canonical path, and its bytes are
+hashed and compared when it has exactly the size of one of Typst's embedded
+fonts, which loads nothing and counts toward no limit. Two different files
+with equal bytes are otherwise two entries, and
+creation uses the first one a compile selects. Resolving takes Typst's
 embedded fonts first and scans font directories only for containers still
-missing, the configured font paths before the system directories so the
-shared limits never starve them; the CLI prints skipped fonts as warnings
+missing, the configured font paths before the system directories. It reads
+the font files that have a face of a family the pack records for a missing
+container first, and every other font file only while a container is still
+missing, so the faces a manifest records stay informational. The CLI prints
+skipped fonts as warnings
 when `create` succeeds, and on `compile` when a required font is missing.
 
 These checks are validation, not confinement. The adapter uses the process's

@@ -102,7 +102,7 @@ fn write_package(root: &Path, name: &str) {
 
 /// A pack requiring `@preview/{name}:0.1.0` without containing it.
 fn requiring(dir: &Path, name: &str) -> PathBuf {
-    let spec: typst::syntax::package::PackageSpec =
+    let spec: typst_pack::typst::syntax::package::PackageSpec =
         format!("@preview/{name}:0.1.0").parse().unwrap();
     let source = format!("#import \"@preview/{name}:0.1.0\": mark\n#mark");
     let pack = Pack::builder("main.typ")
@@ -865,7 +865,7 @@ fn the_compile_alias_and_version_name_the_typst_baseline() {
 /// Two directories, each holding one distinct font Typst ships.
 fn distinct_fonts(dir: &Path) -> Vec<(PathBuf, String)> {
     let mut selected: Vec<(String, Vec<u8>)> = Vec::new();
-    for (font, info) in typst_kit::fonts::embedded() {
+    for (font, info) in typst_pack::typst_kit::fonts::embedded() {
         let data = font.data().to_vec();
         if selected
             .iter()
@@ -966,7 +966,7 @@ fn font_and_package_environment_is_honored_by_compile() {
 fn external_fonts_are_named_when_missing_and_used_when_supplied() {
     let dir = tempfile::tempdir().unwrap();
     let dir = dir.path();
-    let font = typst_kit::fonts::embedded().next().unwrap().0;
+    let font = typst_pack::typst_kit::fonts::embedded().next().unwrap().0;
     let family = font.info().family.clone();
     let pack = Pack::builder("main.typ")
         .file(
@@ -1625,7 +1625,7 @@ fn an_ordinary_build_ignores_the_download_probe() {
 
 /// Two distinct font files: one Typst ships, and one it does not.
 fn shipped_and_foreign_fonts() -> ((Vec<u8>, String), (Vec<u8>, String)) {
-    let mut fonts = typst_kit::fonts::embedded();
+    let mut fonts = typst_pack::typst_kit::fonts::embedded();
     let (shipped, info) = fonts.next().unwrap();
     let shipped = (shipped.data().to_vec(), info.family);
     let (other, info) = fonts
@@ -1641,8 +1641,10 @@ fn shipped_and_foreign_fonts() -> ((Vec<u8>, String), (Vec<u8>, String)) {
 /// required font Typst ships, and a required font it does not.
 fn dependent_pack(dir: &Path) -> (PathBuf, Pack) {
     let ((shipped, _), (foreign, _)) = shipped_and_foreign_fonts();
-    let vendored: typst::syntax::package::PackageSpec = "@preview/vendored:0.1.0".parse().unwrap();
-    let external: typst::syntax::package::PackageSpec = "@preview/external:0.1.0".parse().unwrap();
+    let vendored: typst_pack::typst::syntax::package::PackageSpec =
+        "@preview/vendored:0.1.0".parse().unwrap();
+    let external: typst_pack::typst::syntax::package::PackageSpec =
+        "@preview/external:0.1.0".parse().unwrap();
     let library = b"#let mark = rect(width: 1pt, height: 1pt)".to_vec();
     let pack = Pack::builder("main.typ")
         .file(

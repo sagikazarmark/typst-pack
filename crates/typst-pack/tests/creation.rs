@@ -14,7 +14,7 @@ const CREATION_TIMESTAMP: i64 = 1_700_000_000;
 fn request(source: &str) -> create::Request {
     let project = ProjectSnapshot::new("main.typ", [("main.typ", source)]).unwrap();
     let mut request = create::Request::new(project);
-    request.options.document_time = DocumentTime::UnixTimestamp(CREATION_TIMESTAMP);
+    request.settings.options.document_time = DocumentTime::UnixTimestamp(CREATION_TIMESTAMP);
     request
 }
 
@@ -109,11 +109,11 @@ fn the_document_time_inputs_and_metadata_reach_creation() {
          #assert.eq(sys.inputs.data, bytes((1, 2)))",
     );
     assert!(!failed(&request).is_empty());
-    request.options.inputs = vec![
+    request.settings.options.inputs = vec![
         ("key".into(), Input::from("value")),
         ("data".into(), Input::from(vec![1, 2])),
     ];
-    request.metadata = Some(Metadata {
+    request.settings.metadata = Some(Metadata {
         name: Some("Reused".into()),
         ..Metadata::default()
     });
@@ -132,8 +132,12 @@ fn the_document_time_inputs_and_metadata_reach_creation() {
 #[test]
 fn invalid_requests_are_rejected_before_compiling() {
     let mut request = request("Hello");
-    request.options.document_time = DocumentTime::UnixTimestamp(i64::MAX);
-    request.options.features.push(typst::Feature::Bundle);
+    request.settings.options.document_time = DocumentTime::UnixTimestamp(i64::MAX);
+    request
+        .settings
+        .options
+        .features
+        .push(typst::Feature::Bundle);
 
     let Err(create::Error::InvalidRequest(issues)) = create(&request) else {
         panic!("an invalid request was compiled");
@@ -152,7 +156,7 @@ fn the_html_target_enables_the_html_feature_itself() {
     let mut request = request("#html.elem(\"p\")[Paragraph]");
     assert!(!failed(&request).is_empty());
 
-    request.target = create::Target::Html;
+    request.settings.target = create::Target::Html;
     // The target fixes the discovery run only; it does not become Pack state.
     assert_eq!(created(&request).pack.entrypoint(), "main.typ");
 }
@@ -169,7 +173,7 @@ fn variants_union_the_packages_every_input_set_reaches() {
     ]);
     assert_eq!(required(&created(&base).pack), ["@local/alpha:1.0.0"]);
 
-    base.variants = vec![vec![("edition".into(), Input::from("beta"))]];
+    base.settings.variants = vec![vec![("edition".into(), Input::from("beta"))]];
     assert_eq!(
         required(&created(&base).pack),
         ["@local/alpha:1.0.0", "@local/beta:1.0.0"]
@@ -182,7 +186,7 @@ fn variants_union_the_packages_every_input_set_reaches() {
     // A variant that does not compile fails creation, and its errors name
     // the variant's inputs.
     let mut broken = request("#assert.eq(sys.inputs.at(\"ok\", default: \"yes\"), \"yes\")");
-    broken.variants = vec![vec![("ok".into(), Input::from("no"))]];
+    broken.settings.variants = vec![vec![("ok".into(), Input::from("no"))]];
     let errors = failed(&broken);
     assert!(
         errors[0]
@@ -203,8 +207,8 @@ fn a_variant_replaces_base_inputs_and_shares_warnings() {
         ("alpha", "#let value = 1", true),
         ("beta", "#let value = 2", true),
     ]);
-    request.options.inputs = vec![("edition".into(), Input::from("alpha"))];
-    request.variants = vec![vec![("edition".into(), Input::from("beta"))]];
+    request.settings.options.inputs = vec![("edition".into(), Input::from("alpha"))];
+    request.settings.variants = vec![vec![("edition".into(), Input::from("beta"))]];
 
     let created = created(&request);
     assert_eq!(
@@ -321,6 +325,9 @@ fn a_declared_package_failure_fails_the_import_unless_a_tree_is_supplied() {
 /// Face selection out of the supplied fonts.
 #[cfg(feature = "embedded-fonts")]
 mod fonts {
+    use std::sync::Arc;
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
     use typst_pack::compile::Input;
     use typst_pack::{Digest, font};
 
@@ -336,9 +343,8 @@ mod fonts {
     }
 
     fn entries(containers: &[(&[u8], bool)]) -> Vec<font::Entry> {
-        let entries = containers.iter().map(|(data, embedded)| font::Entry {
-            container: font::Container::new(data.to_vec()).unwrap(),
-            embedded: *embedded,
+        let entries = containers.iter().map(|(data, embedded)| {
+            font::Entry::new(font::Container::new(data.to_vec()).unwrap(), *embedded)
         });
         entries.collect()
     }
@@ -350,6 +356,103 @@ mod fonts {
             .collect()
     }
 
+    /// The index and selection metadata of each face of a container.
+    fn faces(data: &[u8]) -> Vec<(u32, typst_pack::typst::text::FontInfo)> {
+        use typst_pack::typst::foundations::Bytes;
+        use typst_pack::typst::text::Font;
+
+        Font::iter(Bytes::new(data.to_vec()))
+            .map(|font| (font.index(), font.info().clone()))
+            .collect()
+    }
+
+    /// A lazy entry of `data`, and how many times it was loaded.
+    fn lazy(data: &[u8], embedded: bool) -> (font::Entry, Arc<AtomicUsize>) {
+        let faces = faces(data);
+        let loads = Arc::new(AtomicUsize::new(0));
+        let (counted, data) = (loads.clone(), data.to_vec());
+        let load = move || {
+            counted.fetch_add(1, Ordering::SeqCst);
+            font::Container::new(data.clone())
+        };
+        (font::Entry::lazy(faces, load, embedded), loads)
+    }
+
+    #[test]
+    fn a_lazy_container_is_loaded_once_and_only_when_a_compile_uses_it() {
+        let (serif, mono) = (container("Libertinus Serif"), container("DejaVu Sans Mono"));
+        let (serif_entry, serif_loads) = lazy(&serif, true);
+        let (mono_entry, mono_loads) = lazy(&mono, true);
+        let mut request = request(
+            "Serif\n\n#if sys.inputs.at(\"code\", default: \"no\") == \"yes\" [\n  \
+             #text(font: \"DejaVu Sans Mono\")[Mono]\n]\n",
+        );
+        request.fonts = vec![serif_entry, mono_entry];
+
+        // Both fonts are offered, and the document sets text in one of them.
+        assert_eq!(
+            requirements(&created(&request).pack),
+            [(Digest::of(&serif), true)]
+        );
+        assert_eq!(serif_loads.load(Ordering::SeqCst), 1);
+        assert_eq!(mono_loads.load(Ordering::SeqCst), 0);
+
+        // A later creation reuses what the entries loaded.
+        request.settings.variants = vec![vec![("code".into(), Input::from("yes"))]];
+        assert_eq!(
+            requirements(&created(&request).pack),
+            [(Digest::of(&serif), true), (Digest::of(&mono), true)]
+        );
+        assert_eq!(serif_loads.load(Ordering::SeqCst), 1);
+        assert_eq!(mono_loads.load(Ordering::SeqCst), 1);
+    }
+
+    #[test]
+    fn a_lazy_container_that_does_not_load_is_unavailable_to_the_document() {
+        let serif = container("Libertinus Serif");
+        let mut request = request("Text\n");
+        request.fonts = vec![font::Entry::lazy(faces(&serif), || None, true)];
+
+        // As with a font Typst cannot read, the text is set without it.
+        assert_eq!(requirements(&created(&request).pack), []);
+    }
+
+    #[test]
+    fn a_lazy_container_that_does_not_load_counts_as_never_offered() {
+        use typst_pack::typst::text::{FontStyle, FontWeight};
+
+        let face = |weight: FontWeight| {
+            let mut fonts = typst_kit::fonts::embedded();
+            let (font, _) = fonts
+                .find(|(font, _)| {
+                    let info = font.info();
+                    info.family == "Libertinus Serif"
+                        && info.variant.style == FontStyle::Normal
+                        && info.variant.weight == weight
+                })
+                .unwrap();
+            font.data().to_vec()
+        };
+        let (regular, bold) = (face(FontWeight::REGULAR), face(FontWeight::BOLD));
+        let mono = container("DejaVu Sans Mono");
+        let source =
+            "#set text(font: (\"Libertinus Serif\", \"DejaVu Sans Mono\"))\nNormal *bold*\n";
+
+        // Typst tries no other face of a family whose selected face does not
+        // load: the normal text would be set in the next family, where a
+        // compile of the pack, which holds the bold face, sets it in that.
+        let mut request = request(source);
+        request.fonts = vec![font::Entry::lazy(faces(&regular), || None, true)];
+        request
+            .fonts
+            .extend(entries(&[(&bold, true), (&mono, true)]));
+        let unloadable = requirements(&created(&request).pack);
+
+        let mut request = crate::request(source);
+        request.fonts = entries(&[(&bold, true), (&mono, true)]);
+        assert_eq!(unloadable, requirements(&created(&request).pack));
+        assert_eq!(unloadable, [(Digest::of(&bold), true)]);
+    }
     #[test]
     fn only_selected_containers_become_requirements_with_their_disposition() {
         let (serif, mono) = (container("Libertinus Serif"), container("DejaVu Sans Mono"));
@@ -389,7 +492,7 @@ mod fonts {
             [(Digest::of(&serif), true)]
         );
 
-        request.variants = vec![vec![("code".into(), Input::from("yes"))]];
+        request.settings.variants = vec![vec![("code".into(), Input::from("yes"))]];
         assert_eq!(
             requirements(&created(&request).pack),
             [(Digest::of(&serif), true), (Digest::of(&mono), false)]

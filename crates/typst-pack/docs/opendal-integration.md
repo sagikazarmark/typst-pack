@@ -8,7 +8,7 @@ storage operation is a caller-polled future and typst-pack owns no runtime.
 
 ```toml
 [dependencies]
-typst-pack = { version = "0.6", features = ["opendal", "package-reading"] }
+typst-pack = { version = "0.8", features = ["opendal", "package-reading"] }
 opendal = { version = "0.59", default-features = false, features = ["services-s3"] }
 ```
 
@@ -28,18 +28,18 @@ fail with [`Error::InvalidKeys`], listing each invalid or repeated key, before
 anything is written; pack paths may end in whitespace, which OpenDAL would
 trim into another key.
 
-## Reading and assembling
+## Reading and packing
 
-[`Assembler`] (with `package-reading`) runs the whole creation loop: it reads
+[`Packer`] (with `package-reading`) runs the whole creation loop: it reads
 the project and fonts, calls [`create()`](crate::create()), reads each missing
 package from the configured [`PackageSource`]s, inserts it, and resumes until a
-pack is created. Its public `target`, `options`, and `variants` fields are the
-discovery controls of [`create::Request`](crate::create::Request). A package
+pack is created. Its `settings` are the [`create::Settings`](crate::create::Settings)
+of [`create::Request`](crate::create::Request), as `fs::Packer` carries them. A package
 that is unavailable, over a read limit, or fails to expand or validate becomes
 a package failure that creation reports at its import; storage failures end
-assembly.
+packing.
 
-`create()` compiles the document synchronously, so polling `assemble()`
+`create()` compiles the document synchronously, so polling `pack()`
 blocks the polling thread while it runs. On a shared async executor, poll it
 from a blocking-capable task (for example Tokio's `spawn_blocking` with
 `Handle::block_on`), or use the building blocks below and run `create()` on a
@@ -48,19 +48,19 @@ blocking thread yourself.
 ```rust,no_run
 # #[cfg(feature = "package-reading")]
 # async fn example() -> Result<(), Box<dyn std::error::Error>> {
-use typst_pack::opendal::{Assembler, FontSource, Operator, PackageSource};
+use typst_pack::opendal::{FontSource, Operator, PackageSource, Packer};
 
 let operator = Operator::new(opendal::services::Memory::default())?;
-let mut assembler = Assembler::new(operator.clone(), "projects/report/", "main.typ");
-assembler.fonts.push(FontSource {
+let mut packer = Packer::default();
+packer.fonts.push(FontSource {
     prefix: "fonts/".into(),
     embedded: true,
 });
-assembler.packages = vec![
+packer.packages = vec![
     PackageSource::Trees { operator: operator.clone(), prefix: "packages/".into() },
-    PackageSource::ArchiveCache { operator, prefix: "cache/".into() },
+    PackageSource::ArchiveCache { operator: operator.clone(), prefix: "cache/".into() },
 ];
-let created = assembler.assemble().await?;
+let created = packer.pack(&operator, "projects/report/", "main.typ").await?;
 println!("{} warning(s)", created.warnings.len());
 # Ok(())
 # }
@@ -101,13 +101,13 @@ counts toward `max_entries`, and each object's length is checked against
 so an oversized object is never transferred. A raw package archive is bounded
 by `max_file_bytes` and expanded under the same `ReadLimits`;
 [`ReadLimits::PACKAGE`](crate::ReadLimits::PACKAGE) (256 MiB in total) is the
-suggested limit for packages, and the [`Assembler`] uses it as its
+suggested limit for packages, and the [`Packer`] uses it as its
 `package_limits` default. [`read_archive`] bounds the object by
 [`DecodeLimits::max_archive_bytes`](crate::archive::DecodeLimits::max_archive_bytes)
 and decodes it under the same [`DecodeLimits`](crate::archive::DecodeLimits).
 Exceeding a read limit fails with [`Error::Limit`], and exceeding one while
 [`insert_package`] expands an archive fails with [`Error::PackageArchive`]
-holding `ExpandError::Limit`; the [`Assembler`] records a package over a limit
+holding `ExpandError::Limit`; the [`Packer`] records a package over a limit
 as a package failure instead. An object that grows
 after its stat is abandoned as soon as the read passes the stat's length.
 Limits do not bound memory inside OpenDAL or its transport.
@@ -205,7 +205,7 @@ async fn compile_with_external_inputs(
         embedded: false,
     };
     let fonts = read_fonts(operator, &[font_source], ReadLimits::default()).await?;
-    request.fonts = fonts.into_iter().map(|entry| entry.container).collect();
+    request.fonts = fonts.iter().filter_map(|entry| entry.container().cloned()).collect();
     Ok(typst_pack::compile(&request)?)
 }
 ```

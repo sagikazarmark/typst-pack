@@ -7,21 +7,19 @@ use ::opendal::Operator;
 use super::{
     Error, FontSource, PackageSource, insert_package, read_fonts, read_package, read_project,
 };
-use crate::compile::{Input, Options};
-use crate::create::{self, Created, Outcome, Target};
+use crate::ReadLimits;
+use crate::create::{self, Created, Outcome};
 use crate::package::ReadFailure;
-use crate::{Metadata, ReadLimits};
 
-/// Creates a pack from a project, fonts, and packages held in OpenDAL
-/// storage.
+/// Creates packs from projects, fonts, and packages held in OpenDAL storage.
 ///
-/// [`assemble`](Self::assemble) reads the project and fonts, then runs
-/// creation. Whenever creation reports missing packages, each one is read
-/// from [`packages`](Self::packages) in order, inserted, and creation is
-/// resumed. A package that is unavailable, exceeds a read limit (while being
-/// read or expanded), or fails to expand or validate is recorded as a package
-/// read failure, so creation reports it at the import that needs it. Storage
-/// failures, and read limits on the project or fonts, end assembly.
+/// [`pack`](Self::pack) reads the project and fonts, then runs creation.
+/// Whenever creation reports missing packages, each one is read from
+/// [`packages`](Self::packages) in order, inserted, and creation is resumed.
+/// A package that is unavailable, exceeds a read limit (while being read or
+/// expanded), or fails to expand or validate is recorded as a package read
+/// failure, so creation reports it at the import that needs it. Storage
+/// failures, and read limits on the project or fonts, end packing.
 ///
 /// The future is caller-polled and needs no particular async runtime.
 /// Between storage reads it runs [`create()`](crate::create()) synchronously,
@@ -32,68 +30,53 @@ use crate::{Metadata, ReadLimits};
 /// ([`read_project`](super::read_project), [`read_package`],
 /// [`insert_package`]) yourself and run `create()` on a blocking thread.
 #[derive(Clone, Debug)]
-pub struct Assembler {
-    /// The operator holding the project and font prefixes.
-    pub operator: Operator,
-    /// The project prefix (`""` or ending in `/`).
-    pub project: String,
-    /// The entrypoint path relative to the project prefix.
-    pub entrypoint: String,
-    /// Font prefixes, read in order.
+pub struct Packer {
+    /// Font prefixes of the project's operator, read in order.
     pub fonts: Vec<FontSource>,
     /// Package sources, tried in order for each missing package.
     pub packages: Vec<PackageSource>,
     /// Whether created packs embed the packages read.
     pub embed_packages: bool,
-    /// The document model discovery compiles.
-    pub target: Target,
-    /// Inputs, document time, and features of the discovery compile.
-    pub options: Options,
-    /// Input overrides for additional discovery compiles.
-    pub variants: Vec<Vec<(String, Input)>>,
-    /// Optional pack metadata.
-    pub metadata: Option<Metadata>,
+    /// What discovery compiles and the metadata created packs record.
+    pub settings: create::Settings,
     /// Limits for reading the project and the fonts.
     pub limits: ReadLimits,
     /// Limits for reading each package and expanding each package archive.
     pub package_limits: ReadLimits,
 }
 
-impl Assembler {
-    /// An assembler with no fonts or package sources, embedded packages,
-    /// default options, default limits, and [`ReadLimits::PACKAGE`] for
+impl Default for Packer {
+    /// No fonts or package sources, embedded packages, default
+    /// [`create::Settings`], default limits, and [`ReadLimits::PACKAGE`] for
     /// packages.
-    pub fn new(
-        operator: Operator,
-        project: impl Into<String>,
-        entrypoint: impl Into<String>,
-    ) -> Self {
+    fn default() -> Self {
         Self {
-            operator,
-            project: project.into(),
-            entrypoint: entrypoint.into(),
             fonts: Vec::new(),
             packages: Vec::new(),
             embed_packages: true,
-            target: Target::Paged,
-            options: Options::default(),
-            variants: Vec::new(),
-            metadata: None,
+            settings: create::Settings::default(),
             limits: ReadLimits::default(),
             package_limits: ReadLimits::PACKAGE,
         }
     }
+}
 
+impl Packer {
+    /// Creates a pack of the project beneath the prefix `project` (`""` or
+    /// ending in `/`) of `operator`, whose entrypoint is `entrypoint`,
+    /// relative to the prefix.
+    ///
     /// Reads every input and runs creation to completion.
-    pub async fn assemble(&self) -> Result<Created, Error> {
-        let project =
-            read_project(&self.operator, &self.project, &self.entrypoint, self.limits).await?;
+    pub async fn pack(
+        &self,
+        operator: &Operator,
+        project: &str,
+        entrypoint: &str,
+    ) -> Result<Created, Error> {
+        let project = read_project(operator, project, entrypoint, self.limits).await?;
         let mut request = create::Request::new(project);
-        request.fonts = read_fonts(&self.operator, &self.fonts, self.limits).await?;
-        request.target = self.target;
-        request.options = self.options.clone();
-        request.variants = self.variants.clone();
-        request.metadata = self.metadata.clone();
+        request.fonts = read_fonts(operator, &self.fonts, self.limits).await?;
+        request.settings = self.settings.clone();
         let mut attempted = HashSet::new();
         loop {
             let outcome =

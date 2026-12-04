@@ -57,6 +57,7 @@ fs = [
     "dep:cap-std",
     "dep:chrono",
     "dep:fontconfig-parser",
+    "dep:fontdb",
     "dep:ignore",
     "dep:unicode-normalization",
     "typst-kit/system-files",
@@ -81,6 +82,9 @@ chrono = { version = "0.4", default-features = false, features = ["clock", "std"
 ecow = "0.2"
 env_proxy = { version = "0.4", optional = true }
 flate2 = { version = "1", optional = true }
+# Memory-maps font files for the metadata Typst selects fonts by, as Typst's
+# own font scan does. Typst already links it, with these features.
+fontdb = { version = "0.23", default-features = false, features = ["fs", "memmap"], optional = true }
 futures-util = { version = "0.3.31", default-features = false, features = ["alloc", "async-await"], optional = true }
 ignore = { version = "0.4", optional = true }
 opendal = { version = "0.59", default-features = false, optional = true }

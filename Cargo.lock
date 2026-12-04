@@ -3611,6 +3611,7 @@ dependencies = [
  "env_proxy",
  "flate2",
  "fontconfig-parser",
+ "fontdb",
  "futures-util",
  "hayro-syntax 0.9.0",
  "ignore",
@@ -3650,10 +3651,7 @@ dependencies = [
  "serde_json",
  "sigpipe",
  "tempfile",
- "typst",
- "typst-kit",
  "typst-pack",
- "typst-pdf",
  "typst-timing",
  "zip",
 ]

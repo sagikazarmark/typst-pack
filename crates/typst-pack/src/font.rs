@@ -4,13 +4,16 @@
 //! containers from an ordered list of [`Entry`] values, each either embedded
 //! in the pack or left for external fulfillment; nothing joins that list
 //! implicitly, so a pack does not depend on which fonts a host happens to
-//! offer.
+//! offer. An entry may be lazy: its faces are offered by their metadata and
+//! its container is read only if a compile uses it.
 
 use std::fmt;
+use std::sync::{Arc, OnceLock};
 
 #[cfg(feature = "embedded-fonts")]
 use typst::foundations::Bytes;
-use typst::text::{Font, FontStretch, FontStyle, FontWeight};
+use typst::text::{Font, FontInfo, FontStretch, FontStyle, FontWeight};
+use typst_kit::fonts::FontSource;
 
 use crate::Digest;
 use crate::payload::SharedBytes;
@@ -158,12 +161,186 @@ impl Requirement {
 }
 
 /// A font container creation may select, embedded in the pack or not.
-#[derive(Clone, Debug, PartialEq, Eq)]
+///
+/// An entry either holds its container or loads it on first use. A lazy
+/// entry lets a host offer every font it has without reading them: creation
+/// selects among the faces by their metadata, as Typst does, and loads only
+/// the containers a discovery compile sets text in. Cloning an entry is cheap
+/// and shares what it loaded.
+#[derive(Clone, Debug)]
 pub struct Entry {
-    /// The container.
-    pub container: Container,
+    source: Source,
     /// Whether a created pack stores the container's bytes.
     pub embedded: bool,
+}
+
+#[derive(Clone)]
+enum Source {
+    Loaded(Container),
+    Lazy(Lazy),
+}
+
+/// A container read on first use, at most once.
+#[derive(Clone)]
+struct Lazy {
+    /// Each face's index within the container and its selection metadata.
+    faces: Arc<[(u32, FontInfo)]>,
+    load: Arc<dyn Fn() -> Option<Container> + Send + Sync>,
+    container: Arc<OnceLock<Option<Container>>>,
+}
+
+impl Lazy {
+    fn container(&self) -> Option<&Container> {
+        self.container.get_or_init(|| (self.load)()).as_ref()
+    }
+
+    /// Whether `container` has exactly the faces the entry was offered by.
+    fn lists(&self, container: &Container) -> bool {
+        let listed = self.faces.iter().map(|(index, info)| (*index, info));
+        let fonts = container.fonts.iter();
+        fonts.map(|font| (font.index(), font.info())).eq(listed)
+    }
+}
+
+impl Entry {
+    /// An entry holding its container.
+    pub fn new(container: Container, embedded: bool) -> Self {
+        Self {
+            source: Source::Loaded(container),
+            embedded,
+        }
+    }
+
+    /// An entry that calls `load` the first time one of its faces is needed.
+    ///
+    /// `faces` lists, in container order, each face's index within the
+    /// container and the metadata Typst selects fonts by ([`FontInfo::new`]
+    /// reads it from font bytes without building a font). `load` runs at
+    /// most once.
+    ///
+    /// A pack holds containers, so what creation selects must not depend on
+    /// a listing that turned out wrong. When `load` returns `None` the entry
+    /// counts as never offered, and when the container has other faces than
+    /// the listed ones it is offered by its own; creation then repeats its
+    /// discovery compiles over what the entry really is.
+    pub fn lazy(
+        faces: impl IntoIterator<Item = (u32, FontInfo)>,
+        load: impl Fn() -> Option<Container> + Send + Sync + 'static,
+        embedded: bool,
+    ) -> Self {
+        Self {
+            source: Source::Lazy(Lazy {
+                faces: faces.into_iter().collect(),
+                load: Arc::new(load),
+                container: Arc::default(),
+            }),
+            embedded,
+        }
+    }
+
+    /// The container, loading it now if the entry is lazy and has not been
+    /// used; `None` when it cannot be loaded.
+    pub fn container(&self) -> Option<&Container> {
+        match &self.source {
+            Source::Loaded(container) => Some(container),
+            Source::Lazy(lazy) => lazy.container(),
+        }
+    }
+
+    /// The typographic family name of each face, without loading anything.
+    #[cfg(feature = "fs")]
+    pub(crate) fn families(&self) -> Vec<&str> {
+        match &self.source {
+            Source::Loaded(container) => {
+                let faces = container.faces.iter();
+                faces.map(|face| face.family.as_str()).collect()
+            }
+            Source::Lazy(lazy) => {
+                let faces = lazy.faces.iter();
+                faces.map(|(_, info)| info.family.as_str()).collect()
+            }
+        }
+    }
+
+    /// Whether the entry was offered by a listing its container did not
+    /// match: it did not load, or loaded as other faces.
+    pub(crate) fn is_stale(&self) -> bool {
+        let Source::Lazy(lazy) = &self.source else {
+            return false;
+        };
+        match lazy.container.get() {
+            None => false,
+            Some(None) => true,
+            Some(Some(container)) => !lazy.lists(container),
+        }
+    }
+
+    /// The entry's faces as a world's font slots, in container order: the
+    /// container's own once it has been asked for (none if it did not load),
+    /// and the listed ones of a lazy entry until then.
+    pub(crate) fn slots(&self) -> Vec<(Slot, FontInfo)> {
+        let lazy = match &self.source {
+            Source::Loaded(container) => return loaded_slots(&container.fonts),
+            Source::Lazy(lazy) => lazy,
+        };
+        match lazy.container.get() {
+            Some(Some(container)) => loaded_slots(&container.fonts),
+            Some(None) => Vec::new(),
+            None => {
+                let faces = lazy.faces.iter();
+                faces
+                    .map(|(index, info)| {
+                        let slot = Slot(SlotKind::Lazy {
+                            lazy: lazy.clone(),
+                            index: *index,
+                        });
+                        (slot, info.clone())
+                    })
+                    .collect()
+            }
+        }
+    }
+}
+
+impl fmt::Debug for Source {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Loaded(container) => container.fmt(formatter),
+            Self::Lazy(lazy) => formatter
+                .debug_struct("Lazy")
+                .field("faces", &lazy.faces.len())
+                .field("loaded", &lazy.container.get().is_some())
+                .finish(),
+        }
+    }
+}
+
+/// One face of a world's font book: a loaded font, or a face of a lazy entry.
+pub(crate) struct Slot(SlotKind);
+
+enum SlotKind {
+    Loaded(Font),
+    Lazy { lazy: Lazy, index: u32 },
+}
+
+impl FontSource for Slot {
+    fn load(&self) -> Option<Font> {
+        match &self.0 {
+            SlotKind::Loaded(font) => Some(font.clone()),
+            SlotKind::Lazy { lazy, index } => {
+                let mut fonts = lazy.container()?.fonts.iter();
+                fonts.find(|font| font.index() == *index).cloned()
+            }
+        }
+    }
+}
+
+/// Loaded fonts as a world's font slots.
+pub(crate) fn loaded_slots(fonts: &[Font]) -> Vec<(Slot, FontInfo)> {
+    let fonts = fonts.iter();
+    fonts
+        .map(|font| (Slot(SlotKind::Loaded(font.clone())), font.info().clone()))
+        .collect()
 }
 
 /// Typst's embedded fonts as containers, in Typst's own order.

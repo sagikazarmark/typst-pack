@@ -221,10 +221,7 @@ pub async fn read_fonts(
             let container = font::Container::new(bytes).ok_or_else(|| Error::Font {
                 path: format!("{}{relative}", source.prefix),
             })?;
-            entries.push(font::Entry {
-                container,
-                embedded: source.embedded,
-            });
+            entries.push(font::Entry::new(container, source.embedded));
         }
     }
     Ok(entries)

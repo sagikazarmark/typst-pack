@@ -4,16 +4,16 @@ use std::collections::BTreeSet;
 use std::io::Write;
 use std::path::{Path, PathBuf};
 
-use typst::foundations::Smart;
-use typst::syntax::VirtualRoot;
-use typst_kit::diagnostics::termcolor::Color;
 use typst_pack::compile::{self, Error, Limits, Output};
 use typst_pack::compile::{OutputFormat, PageSelection, Request};
+use typst_pack::typst::foundations::Smart;
+use typst_pack::typst::syntax::VirtualRoot;
+use typst_pack::typst_kit::diagnostics::termcolor::Color;
+use typst_pack::typst_pdf::PdfStandard;
 use typst_pack::{Pack, Sources};
-use typst_pdf::PdfStandard;
 
 use super::{
-    CommandResult, Failure, Terminal, Timings, chain, compile_options, listed, packer, prepare,
+    CommandResult, Failure, Terminal, Timings, chain, compile_options, host, listed, prepare,
     read_pack, time, warn_skipped_fonts, warn_typst_version,
 };
 use crate::cli::CompileArgs;
@@ -37,7 +37,7 @@ pub fn run(args: CompileArgs, terminal: Terminal, cert: Option<PathBuf>) -> Comm
     warn_typst_version(&pack, terminal);
     let (document_time, pdf_timestamp) = time(&args.automation);
     let (options, input_files) = compile_options(&args.compilation, document_time)?;
-    let resolved = packer(&args.fonts, &args.packages, cert).resolve(&pack)?;
+    let resolved = host(&args.fonts, &args.packages, cert).resolve(&pack)?;
     // Pages export on the global pool, which `--jobs` sizes.
     let workers = rayon::current_num_threads() as u64;
     let ranges = args.pages.iter().flat_map(|pages| pages.ranges.clone());
@@ -216,7 +216,7 @@ fn format(args: &CompileArgs) -> Result<OutputFormat, Failure> {
 
 /// Checks the PDF standards as Typst's CLI does before compiling.
 fn check_pdf_standards(args: &CompileArgs) -> CommandResult {
-    if let Err(error) = typst_pdf::PdfStandards::new(&args.pdf_standards) {
+    if let Err(error) = typst_pack::typst_pdf::PdfStandards::new(&args.pdf_standards) {
         let hints = error.hints().iter().map(ToString::to_string).collect();
         return Err(Failure::Error {
             message: error.message().to_string(),

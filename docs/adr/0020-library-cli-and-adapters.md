@@ -31,11 +31,11 @@ creation are synchronous; adapters choose blocking or async I/O around them.
 
 **Adapters live in the library, behind features.**
 
-- `fs`: reads projects, package directories, and system fonts; writes packs,
+- `fs`: reads projects and package directories, scans system fonts; writes packs,
   compiled artifacts, and extracted trees.
 - `opendal`: a thin layer over a caller-supplied `&Operator` and paths, with
   one adapter error (which writes wrap with their recovery state) and, with
-  `package-reading`, an assembler. Services, transports, runtimes, and retries
+  `package-reading`, a packer. Services, transports, runtimes, and retries
   stay the caller's choice.
 - `egress`: downloads packages from Typst Universe. It is the only feature that
   links an HTTP client, so network isolation of a build is verifiable from its
@@ -43,15 +43,29 @@ creation are synchronous; adapters choose blocking or async I/O around them.
 - `package-reading` (transport-free package archive expansion), `parallel`,
   `diagnostics`, and `embedded-fonts` add capabilities without I/O.
 
-Adapters share plain data shapes (limits, errors' common facts) but not
-behavioural traits: there is no universal storage, source, or sink trait.
+Adapters share plain data shapes (limits, errors' common facts, the creation
+settings) but not behavioural traits: there is no universal storage, source,
+or sink trait.
+
+**The filesystem adapter separates the host from the packing.** `fs::Host`
+names where fonts and packages are found and resolves a pack's external
+requirements from them; `fs::Packer` holds a host, the embedding policy, and
+the creation settings. Compiling a pack needs a host and nothing of a packer.
+
+**Typst is a public dependency.** The library embeds one exact Typst release,
+and Typst's types (package specifications, diagnostics, features, datetimes,
+PDF standards, `World`) are part of its API instead of being wrapped. The
+library re-exports the Typst crates it exposes, so a caller needs no Typst
+dependency of its own, and first-party callers, the CLI included, use the
+re-exports. Upgrading the embedded Typst is a breaking release.
 
 **Filesystem guarantees are proportionate.** The filesystem adapter is
 validation, not confinement, at the level of cargo, uv, or git. Project and
 package reading is rooted (cap-std): symbolic links resolving inside the root
 are followed, links escaping it and special files are refused. Font
 directories are host configuration: their links are followed wherever they
-lead, and a font that cannot be read is skipped and reported rather than
+lead, font files are memory-mapped for their metadata and read only when used
+(ADR-0019), and a font that cannot be read is skipped and reported rather than
 failing the read. Writing goes
 through a temporary sibling and a rename (overwrite) or a hard link with an
 exclusive-create fallback (create-new). Writing an extraction plan first checks
@@ -81,4 +95,10 @@ typst-pack.
 - A build without `egress` cannot download, whatever its runtime configuration.
 - Typst users can rely on existing knowledge; each Typst upgrade includes a
   CLI parity review.
+- Every embedded Typst upgrade is a breaking release of the library, so its
+  version promises no more stability than Typst's own.
+- A build with `fs` memory-maps font files, through the `fontdb` crate Typst
+  already links; the library itself still forbids `unsafe`. A font file
+  another process truncates while it is scanned can fault the process, as it
+  can in Typst.
 - Hardening against a hostile local filesystem is out of scope.

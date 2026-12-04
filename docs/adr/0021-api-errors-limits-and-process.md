@@ -25,12 +25,17 @@ depend on them.
   opendal, package, font) rather than prefixing type names.
 - Adapters mirror each other where they offer the same operation: it has the
   same name and shape in `fs` and `opendal` (`read_archive` returns a `Pack`
-  and `write_archive` takes one; `write_extraction`, `write_artifacts`; the
-  `embed_packages` field of `fs::Packer` and `opendal::Assembler`), takes its
+  and `write_archive` takes one; `write_extraction`, `write_artifacts`;
+  `Packer::pack`, which takes where the project is and its entrypoint, and
+  the `embed_packages` and `settings` fields of `fs::Packer` and
+  `opendal::Packer`), takes its
   target first, then the data, then the policy, and takes its limits
   (`ReadLimits` or `DecodeLimits`) by value.
   Core modules do no file or storage I/O.
 - The library forbids `unsafe` code.
+- No `Default` implementation or constructor reads the clock or other ambient
+  state that changes between calls. A caller asks for it by name
+  (`fs::local_time`) and passes the value.
 - A public type must be constructed or matched by a first-party caller or a
   doc example. Otherwise it is private or deleted.
 - Plain data has public fields and `Default` where sensible; private fields

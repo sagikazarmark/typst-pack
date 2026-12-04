@@ -276,7 +276,7 @@ pub enum Unfulfilled {
 /// Validated options turned into what a world is built from.
 pub(crate) struct Environment {
     pub(crate) library: Library,
-    pub(crate) clock: Clock,
+    pub(crate) clock: Arc<Clock>,
     inputs: Vec<(String, Input)>,
     features: Vec<Feature>,
 }
@@ -321,7 +321,7 @@ impl Environment {
             .build();
         Some(Self {
             library,
-            clock: clock?,
+            clock: Arc::new(clock?),
             inputs,
             features,
         })
@@ -336,7 +336,7 @@ impl Environment {
                 Input::Bytes(data) => preimage.str("bytes").digest(&Digest::of(data)),
             };
         }
-        match &self.clock {
+        match &*self.clock {
             Clock::Absent => {
                 preimage.str("absent");
             }
@@ -427,8 +427,8 @@ pub fn compile(request: &Request) -> Result<Compiled, Error> {
         .iter()
         .map(
             |requirement| match pack.shared_font_data(&requirement.digest) {
-                Some(data) => Font::iter(data.to_typst()).collect(),
-                None => fonts[&requirement.digest].fonts().to_vec(),
+                Some(data) => font::loaded_slots(&Font::iter(data.to_typst()).collect::<Vec<_>>()),
+                None => font::loaded_slots(fonts[&requirement.digest].fonts()),
             },
         )
         .collect::<Vec<_>>();

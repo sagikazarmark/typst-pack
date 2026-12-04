@@ -32,6 +32,21 @@ mod payload;
 mod project;
 mod world;
 
+/// The embedded Typst compiler, exactly the release [`TYPST_VERSION`] names.
+///
+/// Typst's types appear throughout this crate's API (package specifications,
+/// diagnostics, features, datetimes). Name them through this re-export rather
+/// than a `typst` dependency of your own, which would have to resolve to the
+/// same exact release.
+pub use typst;
+/// Typst's diagnostic rendering, for
+/// `typst_kit::diagnostics::emit` over [`Sources`].
+#[cfg(feature = "diagnostics")]
+pub use typst_kit;
+/// Typst's PDF exporter, for the PDF standards a
+/// [`compile::Output`] names.
+pub use typst_pdf;
+
 pub use compile::compile;
 pub use create::create;
 pub use digest::{Digest, InvalidDigest};
