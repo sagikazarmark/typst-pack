@@ -566,30 +566,41 @@ impl Host {
 /// Keeps the first entry of each container, embedded when any entry for it
 /// is, so creation never sees one container twice.
 ///
-/// A scanned font file is not read to tell: it repeats an earlier file with
-/// the same canonical path, and it is read and compared by digest only when
-/// it has exactly the size of a container already in memory (one of Typst's
-/// embedded fonts), which a file of another size cannot equal.
+/// Nothing is loaded to tell: a scanned font file repeats an earlier file
+/// with the same canonical path, and its bytes are hashed, kept by nothing
+/// and charged to no limit, only when it has exactly the size of a container
+/// already in memory (one of Typst's embedded fonts), which a file of
+/// another size cannot equal.
 fn unique_fonts(offered: Vec<Offered>) -> Vec<font::Entry> {
     let held = offered.iter().filter(|offered| offered.file.is_none());
     let sizes = held
         .filter_map(|offered| Some(offered.entry.container()?.data().len() as u64))
         .collect::<BTreeSet<_>>();
+    // The digest of a file of `size` bytes, unless it changed since the scan.
+    let hashed = |path: &Path, size: u64| {
+        let mut bytes = Vec::new();
+        let file = std::fs::File::open(path).ok()?;
+        file.take(size.saturating_add(1))
+            .read_to_end(&mut bytes)
+            .ok()?;
+        (bytes.len() as u64 == size).then(|| Digest::of(&bytes))
+    };
     let mut paths = HashMap::<PathBuf, usize>::new();
     let mut digests = BTreeMap::<Digest, usize>::new();
     let mut unique = Vec::<font::Entry>::with_capacity(offered.len());
     for Offered { entry, file } in offered {
+        let by_path = file.as_ref().and_then(|(path, _)| paths.get(path)).copied();
         let digest = match &file {
-            Some((_, size)) if !sizes.contains(size) => None,
-            _ => entry.container().map(font::Container::digest),
+            _ if by_path.is_some() => None,
+            Some((path, size)) if sizes.contains(size) => hashed(path, *size),
+            Some(_) => None,
+            None => entry.container().map(font::Container::digest),
         };
-        let path = file.map(|(path, _)| path);
-        let by_path = path.as_ref().and_then(|path| paths.get(path));
-        let by_digest = digest.and_then(|digest| digests.get(&digest));
+        let by_digest = digest.and_then(|digest| digests.get(&digest).copied());
         match by_path.or(by_digest) {
-            Some(&position) => unique[position].embedded |= entry.embedded,
+            Some(position) => unique[position].embedded |= entry.embedded,
             None => {
-                paths.extend(path.map(|path| (path, unique.len())));
+                paths.extend(file.map(|(path, _)| (path, unique.len())));
                 digests.extend(digest.map(|digest| (digest, unique.len())));
                 unique.push(entry);
             }

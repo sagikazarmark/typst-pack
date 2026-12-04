@@ -276,7 +276,7 @@ pub enum Unfulfilled {
 /// Validated options turned into what a world is built from.
 pub(crate) struct Environment {
     pub(crate) library: Library,
-    pub(crate) clock: Clock,
+    pub(crate) clock: Arc<Clock>,
     inputs: Vec<(String, Input)>,
     features: Vec<Feature>,
 }
@@ -321,7 +321,7 @@ impl Environment {
             .build();
         Some(Self {
             library,
-            clock: clock?,
+            clock: Arc::new(clock?),
             inputs,
             features,
         })
@@ -336,7 +336,7 @@ impl Environment {
                 Input::Bytes(data) => preimage.str("bytes").digest(&Digest::of(data)),
             };
         }
-        match &self.clock {
+        match &*self.clock {
             Clock::Absent => {
                 preimage.str("absent");
             }

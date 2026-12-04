@@ -416,6 +416,43 @@ mod fonts {
         // As with a font Typst cannot read, the text is set without it.
         assert_eq!(requirements(&created(&request).pack), []);
     }
+
+    #[test]
+    fn a_lazy_container_that_does_not_load_counts_as_never_offered() {
+        use typst_pack::typst::text::{FontStyle, FontWeight};
+
+        let face = |weight: FontWeight| {
+            let mut fonts = typst_kit::fonts::embedded();
+            let (font, _) = fonts
+                .find(|(font, _)| {
+                    let info = font.info();
+                    info.family == "Libertinus Serif"
+                        && info.variant.style == FontStyle::Normal
+                        && info.variant.weight == weight
+                })
+                .unwrap();
+            font.data().to_vec()
+        };
+        let (regular, bold) = (face(FontWeight::REGULAR), face(FontWeight::BOLD));
+        let mono = container("DejaVu Sans Mono");
+        let source =
+            "#set text(font: (\"Libertinus Serif\", \"DejaVu Sans Mono\"))\nNormal *bold*\n";
+
+        // Typst tries no other face of a family whose selected face does not
+        // load: the normal text would be set in the next family, where a
+        // compile of the pack, which holds the bold face, sets it in that.
+        let mut request = request(source);
+        request.fonts = vec![font::Entry::lazy(faces(&regular), || None, true)];
+        request
+            .fonts
+            .extend(entries(&[(&bold, true), (&mono, true)]));
+        let unloadable = requirements(&created(&request).pack);
+
+        let mut request = crate::request(source);
+        request.fonts = entries(&[(&bold, true), (&mono, true)]);
+        assert_eq!(unloadable, requirements(&created(&request).pack));
+        assert_eq!(unloadable, [(Digest::of(&bold), true)]);
+    }
     #[test]
     fn only_selected_containers_become_requirements_with_their_disposition() {
         let (serif, mono) = (container("Libertinus Serif"), container("DejaVu Sans Mono"));

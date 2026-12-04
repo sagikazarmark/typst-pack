@@ -845,6 +845,44 @@ mod fonts {
     }
 
     #[test]
+    fn matching_a_font_file_to_one_typst_ships_spends_none_of_the_font_budget() {
+        let dir = tempfile::tempdir().unwrap();
+        let data = typst_container();
+        let family = family_of(&data);
+        write_tree(
+            dir.path(),
+            &[(
+                "project/main.typ",
+                &format!("#set text(font: \"{family}\")\nSelected"),
+            )],
+        );
+        std::fs::create_dir(dir.path().join("fonts")).unwrap();
+        std::fs::write(dir.path().join("fonts/font.ttf"), &data).unwrap();
+
+        // No font file may be loaded, and none has to be: the file is the
+        // container Typst ships, which the font path embeds.
+        let packed = fs::Packer {
+            embed_fonts: true,
+            ..packing(fs::Host {
+                font_paths: vec![dir.path().join("fonts")],
+                font_limits: ReadLimits {
+                    max_total_bytes: 0,
+                    ..ReadLimits::default()
+                },
+                ..host()
+            })
+        }
+        .pack(dir.path().join("project"), "main.typ")
+        .unwrap();
+
+        let requirements = packed.pack.font_requirements();
+        assert_eq!(requirements.len(), 1);
+        assert_eq!(requirements[0].digest, Digest::of(&data));
+        assert!(requirements[0].embedded);
+        assert!(packed.skipped_fonts.is_empty());
+    }
+
+    #[test]
     fn a_scanned_container_is_embedded_even_when_typst_ships_its_bytes() {
         let dir = tempfile::tempdir().unwrap();
         let data = typst_container();

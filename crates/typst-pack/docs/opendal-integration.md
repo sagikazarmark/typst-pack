@@ -8,7 +8,7 @@ storage operation is a caller-polled future and typst-pack owns no runtime.
 
 ```toml
 [dependencies]
-typst-pack = { version = "0.6", features = ["opendal", "package-reading"] }
+typst-pack = { version = "0.8", features = ["opendal", "package-reading"] }
 opendal = { version = "0.59", default-features = false, features = ["services-s3"] }
 ```
 

@@ -58,6 +58,14 @@ creation follows the document rather than the host's font collection, and
 read limits bound the fonts used instead of deciding which installed fonts
 are visible. The loader is the one place creation calls back into the caller.
 
+A pack holds containers, not listings, so a compile of the pack must select
+what discovery selected. When a discovery compile asks for an entry that does
+not load, or that loads as other faces than the listed ones, creation offers
+the entry as what it turned out to be (nothing, or the container's own faces)
+and repeats its discovery compiles. A font that cannot be read is thereby
+never offered, as when fonts were read up front, instead of shaping a
+selection the pack cannot reproduce.
+
 **Inputs replace overrides.** A pack's project files never change between
 compilations. Per-recipient data is passed as `sys.inputs`: strings, or bytes
 (`--input-file KEY=PATH` in the CLI) that Typst's `image`, data loaders, and

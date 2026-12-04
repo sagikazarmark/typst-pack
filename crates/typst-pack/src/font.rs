@@ -193,6 +193,13 @@ impl Lazy {
     fn container(&self) -> Option<&Container> {
         self.container.get_or_init(|| (self.load)()).as_ref()
     }
+
+    /// Whether `container` has exactly the faces the entry was offered by.
+    fn lists(&self, container: &Container) -> bool {
+        let listed = self.faces.iter().map(|(index, info)| (*index, info));
+        let fonts = container.fonts.iter();
+        fonts.map(|font| (font.index(), font.info())).eq(listed)
+    }
 }
 
 impl Entry {
@@ -206,11 +213,16 @@ impl Entry {
 
     /// An entry that calls `load` the first time one of its faces is needed.
     ///
-    /// `faces` lists each face's index within the container and the metadata
-    /// Typst selects fonts by ([`FontInfo::new`] reads it from font bytes
-    /// without building a font). `load` runs at most once; when it returns
-    /// `None`, or a container without a listed face, that face is unavailable
-    /// to the document, as a font Typst cannot load is.
+    /// `faces` lists, in container order, each face's index within the
+    /// container and the metadata Typst selects fonts by ([`FontInfo::new`]
+    /// reads it from font bytes without building a font). `load` runs at
+    /// most once.
+    ///
+    /// A pack holds containers, so what creation selects must not depend on
+    /// a listing that turned out wrong. When `load` returns `None` the entry
+    /// counts as never offered, and when the container has other faces than
+    /// the listed ones it is offered by its own; creation then repeats its
+    /// discovery compiles over what the entry really is.
     pub fn lazy(
         faces: impl IntoIterator<Item = (u32, FontInfo)>,
         load: impl Fn() -> Option<Container> + Send + Sync + 'static,
@@ -250,11 +262,31 @@ impl Entry {
         }
     }
 
-    /// The entry's faces as a world's font slots, in container order.
+    /// Whether the entry was offered by a listing its container did not
+    /// match: it did not load, or loaded as other faces.
+    pub(crate) fn is_stale(&self) -> bool {
+        let Source::Lazy(lazy) = &self.source else {
+            return false;
+        };
+        match lazy.container.get() {
+            None => false,
+            Some(None) => true,
+            Some(Some(container)) => !lazy.lists(container),
+        }
+    }
+
+    /// The entry's faces as a world's font slots, in container order: the
+    /// container's own once it has been asked for (none if it did not load),
+    /// and the listed ones of a lazy entry until then.
     pub(crate) fn slots(&self) -> Vec<(Slot, FontInfo)> {
-        match &self.source {
-            Source::Loaded(container) => loaded_slots(&container.fonts),
-            Source::Lazy(lazy) => {
+        let lazy = match &self.source {
+            Source::Loaded(container) => return loaded_slots(&container.fonts),
+            Source::Lazy(lazy) => lazy,
+        };
+        match lazy.container.get() {
+            Some(Some(container)) => loaded_slots(&container.fonts),
+            Some(None) => Vec::new(),
+            None => {
                 let faces = lazy.faces.iter();
                 faces
                     .map(|(index, info)| {

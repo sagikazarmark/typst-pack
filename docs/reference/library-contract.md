@@ -57,8 +57,12 @@ I/O of its own, uses no network, and consults no wall clock. A `font::Entry`
 holds its container or, built with `font::Entry::lazy`, the faces' selection
 metadata and a loader: creation offers every face to Typst and calls the
 loader, at most once, only for a container a discovery compile sets text in,
-so a host can offer every font it has without reading them. A loader that
-returns nothing makes its faces unavailable to the document. It compiles the base options and then
+so a host can offer every font it has without reading them. A pack holds
+containers, so creation never selects by a listing that proved wrong: when a
+loader returns nothing, the entry counts as never offered, and when the
+container has other faces than the listed ones, it is offered by its own; in
+both cases the discovery compiles are repeated, and the pack is the one that
+creation over the corrected entries issues. It compiles the base options and then
 each variant with its inputs replacing or adding to the base inputs; the
 packages and font containers any of those compiles used become requirements.
 Project membership comes only from the snapshot, which the pack carries without
@@ -165,14 +169,16 @@ directory or file, an unsupported entry, a file over the per-file limit, or an
 unparseable font is skipped and reported in `fs::Packed::skipped_fonts` (or
 `fs::Resolved::skipped_fonts`) instead of failing the scan. A directory that
 reaches the entry limit has the rest of it skipped, and a font that cannot be
-read when it is needed, or that would pass the total byte limit, is
-unavailable to the document; both are reported the same way. Only an
+read when it is needed, or that would pass the total byte limit, counts as
+never offered, and discovery is repeated without it; both are reported the
+same way. Only an
 explicitly configured font path that cannot be opened
 fails the scan. A container several sources offer is passed to creation once,
 embedded when any of those sources embeds it: a font file is the same
-container as an earlier one with the same canonical path, and it is read and
-compared by digest when it has exactly the size of one of Typst's embedded
-fonts. Two different files with equal bytes are otherwise two entries, and
+container as an earlier one with the same canonical path, and its bytes are
+hashed and compared when it has exactly the size of one of Typst's embedded
+fonts, which loads nothing and counts toward no limit. Two different files
+with equal bytes are otherwise two entries, and
 creation uses the first one a compile selects. Resolving takes Typst's
 embedded fonts first and scans font directories only for containers still
 missing, the configured font paths before the system directories. It reads

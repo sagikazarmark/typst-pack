@@ -33,7 +33,7 @@ pub(crate) struct SourceWorld {
     containers: Vec<usize>,
     /// The book indices of the faces the run loaded.
     used_faces: Mutex<BTreeSet<usize>>,
-    clock: Clock,
+    clock: Arc<Clock>,
 }
 
 /// Where a world's file requests are served from, and nothing else.
@@ -111,7 +111,7 @@ impl SourceWorld {
         loader: Loader,
         containers: impl IntoIterator<Item = Vec<(Slot, FontInfo)>>,
         library: Library,
-        clock: Clock,
+        clock: Arc<Clock>,
     ) -> Self {
         let entrypoint = VirtualPath::new(loader.project.entrypoint())
             .expect("a validated project entrypoint is a virtual path");
@@ -202,7 +202,7 @@ impl World for SourceWorld {
     }
 
     fn today(&self, offset: Option<Duration>) -> Option<Datetime> {
-        match &self.clock {
+        match &*self.clock {
             Clock::Absent => None,
             // A plain date carries no instant for an offset to shift.
             Clock::Date(date) => Some(*date),

@@ -201,61 +201,81 @@ pub fn create(request: &Request) -> Result<Outcome, Error> {
     let mut warnings = Vec::<SourceDiagnostic>::new();
     let mut failure = None;
     let mut sources = None;
-    for (index, environment) in environments.into_iter().enumerate() {
-        let variant = index
-            .checked_sub(1)
-            .map(|variant| &settings.variants[variant]);
-        let fonts = request.fonts.iter().map(font::Entry::slots);
-        let mut world = SourceWorld::new(
-            loader.clone(),
-            fonts,
-            environment.library,
-            environment.clock,
-        );
-        let Warned {
-            output,
-            warnings: run_warnings,
-        } = compile_target(&world, settings.target);
+    // A lazy font entry is offered by the faces its caller listed. A pack
+    // holds containers, so when a round asks for an entry that does not load,
+    // or loads as other faces, what it selected is not what a compile of the
+    // pack selects: discovery runs again over what the entry turned out to
+    // be. Each repeat settles at least one entry.
+    let mut settled = false;
+    while !settled {
+        used_packages.clear();
+        missing.clear();
+        used_fonts.clear();
+        warnings.clear();
+        failure = None;
+        sources = None;
+        let stale = request.fonts.iter().map(font::Entry::is_stale);
+        let stale = stale.collect::<Vec<_>>();
+        for (index, environment) in environments.iter().enumerate() {
+            let variant = index
+                .checked_sub(1)
+                .map(|variant| &settings.variants[variant]);
+            let fonts = request.fonts.iter().map(font::Entry::slots);
+            let mut world = SourceWorld::new(
+                loader.clone(),
+                fonts,
+                environment.library.clone(),
+                environment.clock.clone(),
+            );
+            let Warned {
+                output,
+                warnings: run_warnings,
+            } = compile_target(&world, settings.target);
 
-        // Observed from the requests the compiler made, not from what its
-        // diagnostics said about them.
-        for id in world.requested_files() {
-            let VirtualRoot::Package(spec) = id.root() else {
-                continue;
-            };
-            if request.packages.get(spec).is_some() {
-                used_packages.insert(spec.to_string(), spec.clone());
-            } else if !request.package_failures.contains_key(spec) {
-                // A specification declared unreadable already failed the
-                // compile with the caller's reason; asking for it again would
-                // ask for what the caller said it cannot supply.
-                missing.insert(spec.to_string(), spec.clone());
+            // Observed from the requests the compiler made, not from what its
+            // diagnostics said about them.
+            for id in world.requested_files() {
+                let VirtualRoot::Package(spec) = id.root() else {
+                    continue;
+                };
+                if request.packages.get(spec).is_some() {
+                    used_packages.insert(spec.to_string(), spec.clone());
+                } else if !request.package_failures.contains_key(spec) {
+                    // A specification declared unreadable already failed the
+                    // compile with the caller's reason; asking for it again would
+                    // ask for what the caller said it cannot supply.
+                    missing.insert(spec.to_string(), spec.clone());
+                }
             }
-        }
-        used_fonts.extend(world.used_containers());
-        for warning in &run_warnings {
-            if !warnings.contains(warning) {
-                warnings.push(warning.clone());
+            used_fonts.extend(world.used_containers());
+            for warning in &run_warnings {
+                if !warnings.contains(warning) {
+                    warnings.push(warning.clone());
+                }
             }
-        }
-        let run_sources = world.into_sources();
-        if let Err(errors) = output
-            && failure.is_none()
-        {
-            let mut errors = errors.into_iter().collect::<Vec<_>>();
-            if let Some(inputs) = variant {
-                let hint = variant_hint(inputs);
-                errors
-                    .iter_mut()
-                    .for_each(|error| error.hint(hint.as_str()));
+            let run_sources = world.into_sources();
+            if let Err(errors) = output
+                && failure.is_none()
+            {
+                let mut errors = errors.into_iter().collect::<Vec<_>>();
+                if let Some(inputs) = variant {
+                    let hint = variant_hint(inputs);
+                    errors
+                        .iter_mut()
+                        .for_each(|error| error.hint(hint.as_str()));
+                }
+                failure = Some(Error::Failed {
+                    errors,
+                    warnings: run_warnings.into_iter().collect(),
+                    sources: run_sources.clone(),
+                });
             }
-            failure = Some(Error::Failed {
-                errors,
-                warnings: run_warnings.into_iter().collect(),
-                sources: run_sources.clone(),
-            });
+            sources.get_or_insert(run_sources);
         }
-        sources.get_or_insert(run_sources);
+        // Missing packages end the call whatever the fonts are; the next one
+        // starts from what the entries are by then.
+        let mut entries = request.fonts.iter().zip(&stale);
+        settled = !missing.is_empty() || entries.all(|(entry, stale)| *stale || !entry.is_stale());
     }
 
     // Reported before failures, because the import that needed a tree is
