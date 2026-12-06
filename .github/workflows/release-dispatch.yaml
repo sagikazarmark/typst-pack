@@ -1,10 +1,5 @@
 name: Cut release
 
-# Bumps the version, publishes the crates, then tags the release and dispatches
-# dist's Release workflow (release.yml) on the tag to build the binaries and
-# publish the GitHub Release. A tag pushed with GITHUB_TOKEN starts no workflow, but a
-# workflow_dispatch does, so dist runs with dispatch-releases enabled.
-
 on:
   workflow_dispatch:
     inputs:
@@ -88,8 +83,6 @@ jobs:
           git config user.name 'github-actions[bot]'
           git config user.email '41898282+github-actions[bot]@users.noreply.github.com'
 
-      # No tag yet: Release tags once the crates are published, so a run that
-      # fails before then leaves none, and can run again at the same version.
       - name: Bump
         id: bump
         run: |
@@ -135,7 +128,7 @@ jobs:
         run: cargo release publish --workspace --no-verify --allow-branch HEAD --execute --no-confirm
 
   release:
-    name: Release
+    name: GitHub Release
     needs: [prepare, bump, publish]
     runs-on: ubuntu-latest
 
@@ -159,20 +152,16 @@ jobs:
           git config user.name 'github-actions[bot]'
           git config user.email '41898282+github-actions[bot]@users.noreply.github.com'
 
-      # Detached HEAD at the Bump commit (branch already checked). cargo release
-      # push would push HEAD as well, which a detached HEAD cannot be, so the tag
-      # is pushed on its own. dist builds from the tag, so it must exist first.
+      # Detached HEAD at the Bump commit (branch already checked), where cargo release push cannot push HEAD.
       - name: Tag
-        env:
-          TAG: ${{ needs.prepare.outputs.tag }}
         run: |
           cargo release tag --allow-branch HEAD --execute --no-confirm
-          git push origin "refs/tags/$TAG"
+          git push origin "refs/tags/${{ needs.prepare.outputs.tag }}"
 
-      - name: Dispatch the Release workflow on the tag
+      # dist builds the binaries and publishes the GitHub Release.
+      - name: Dispatch dist
         shell: bash
         env:
           GH_TOKEN: ${{ github.token }}
           GH_REPO: ${{ github.repository }}
-          TAG: ${{ needs.prepare.outputs.tag }}
-        run: gh workflow run release.yml --ref "$TAG" -f tag="$TAG"
+        run: gh workflow run release.yml --ref "${{ needs.prepare.outputs.tag }}" -f tag="${{ needs.prepare.outputs.tag }}"
