@@ -24,7 +24,6 @@ in
 
     cargo-audit
     cargo-deny
-    cargo-dist
     cargo-release
     cargo-watch
   ];
@@ -34,6 +33,9 @@ in
       enable = true;
       channel = "stable";
       targets = [ "wasm32-unknown-unknown" "x86_64-pc-windows-gnu" ];
+
+      # At the version dist-workspace.toml pins (devenv-extras).
+      dist.enable = true;
     };
   };
 }
