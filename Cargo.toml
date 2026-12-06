@@ -30,9 +30,10 @@ inherits = "release"
 lto = "thin"
 
 [workspace.metadata.release]
-sign-commit = true
-sign-tag = true
+# The Cut release workflow commits the version bump and tags it, without a signing key.
 shared-version = true
 dependent-version = "upgrade"
+allow-branch = ["main"]
+pre-release-commit-message = "chore: release v{{version}}"
 tag-message = "Release {{version}}"
 tag-name = "v{{version}}"
