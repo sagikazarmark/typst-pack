@@ -1,8 +1,8 @@
 name: Cut release
 
-# Bumps the version, tags it, publishes the crates, then dispatches dist's
-# Release workflow (release.yml) on the tag to build the binaries and publish
-# the GitHub Release. A tag pushed with GITHUB_TOKEN starts no workflow, but a
+# Bumps the version, publishes the crates, then tags the release and dispatches
+# dist's Release workflow (release.yml) on the tag to build the binaries and
+# publish the GitHub Release. A tag pushed with GITHUB_TOKEN starts no workflow, but a
 # workflow_dispatch does, so dist runs with dispatch-releases enabled.
 
 on:
@@ -88,13 +88,12 @@ jobs:
           git config user.name 'github-actions[bot]'
           git config user.email '41898282+github-actions[bot]@users.noreply.github.com'
 
+      # No tag yet: Release tags once the crates are published, so a run that
+      # fails before then leaves none, and can run again at the same version.
       - name: Bump
         id: bump
-        env:
-          VERSION: ${{ needs.prepare.outputs.version }}
-          TAG: ${{ needs.prepare.outputs.tag }}
         run: |
-          cargo release version --execute --no-confirm "$VERSION"
+          cargo release version --execute --no-confirm "${{ needs.prepare.outputs.version }}"
 
           if ! git diff --quiet; then
             cargo release commit --execute --no-confirm
@@ -102,14 +101,6 @@ jobs:
 
           # Always runs: it is the default-branch check, and pushes nothing when there is nothing new.
           cargo release push --no-tag --execute --no-confirm --allow-branch "${{ github.event.repository.default_branch }}"
-
-          # dist builds from the tag, so it must exist before the dispatch.
-          # Unsigned: CI has no signing key, so cargo release tag is not used.
-          # Last, so a failed run before this point leaves no tag, and Prepare
-          # (which refuses an existing tag) passes again. After it, re-run the
-          # failed jobs instead.
-          git tag --annotate "$TAG" --message "Release $VERSION"
-          git push origin "refs/tags/$TAG"
 
           echo "sha=$(git rev-parse HEAD)" >> "$GITHUB_OUTPUT"
 
@@ -144,14 +135,40 @@ jobs:
         run: cargo release publish --workspace --no-verify --allow-branch HEAD --execute --no-confirm
 
   release:
-    name: Dispatch dist
-    needs: [prepare, publish]
+    name: Release
+    needs: [prepare, bump, publish]
     runs-on: ubuntu-latest
 
     permissions:
+      contents: write
       actions: write
 
     steps:
+      - name: Checkout repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ needs.bump.outputs.sha }}
+          persist-credentials: true
+
+      - name: Set up devenv
+        uses: sagikazarmark/setup-devenv@c36f9e57ca50ee1a6dad1a05a1a684e321f8096a # v0.3.0
+
+      - name: Set up git
+        shell: bash
+        run: |
+          git config user.name 'github-actions[bot]'
+          git config user.email '41898282+github-actions[bot]@users.noreply.github.com'
+
+      # Detached HEAD at the Bump commit (branch already checked). cargo release
+      # push would push HEAD as well, which a detached HEAD cannot be, so the tag
+      # is pushed on its own. dist builds from the tag, so it must exist first.
+      - name: Tag
+        env:
+          TAG: ${{ needs.prepare.outputs.tag }}
+        run: |
+          cargo release tag --allow-branch HEAD --execute --no-confirm
+          git push origin "refs/tags/$TAG"
+
       - name: Dispatch the Release workflow on the tag
         shell: bash
         env:
