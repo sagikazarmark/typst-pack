@@ -4,12 +4,10 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 
 use crate::Digest;
-use crate::pack::{FILE_EXTENSION, MAX_MEMBER_NAME, PackError, PackIssue, names_pack_path};
+use crate::layout;
+use crate::pack::{FILE_EXTENSION, PackError, PackIssue, names_pack_path};
 use crate::paths::{CanonicalPath, canonical_relative_path, path_tree_conflicts};
 use crate::payload::SharedBytes;
-
-/// The archive member prefix of project files.
-pub(crate) const PROJECT_PREFIX: &str = "project/";
 
 /// An entrypoint and the exact bytes of every project file, validated under
 /// the same rules a [`Pack`](crate::Pack) enforces.
@@ -134,7 +132,7 @@ fn project_path(path: &str) -> Result<CanonicalPath, String> {
             "`.{FILE_EXTENSION}` paths are excluded from project membership"
         ));
     }
-    if PROJECT_PREFIX.len() + canonical.as_str().len() > MAX_MEMBER_NAME {
+    if !layout::fits_project_path(canonical.as_str()) {
         return Err("the path is too long for a pack archive".to_owned());
     }
     Ok(canonical)

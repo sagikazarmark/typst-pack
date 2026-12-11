@@ -47,6 +47,17 @@ Adapters share plain data shapes (limits, errors' common facts, the creation
 settings) but not behavioural traits: there is no universal storage, source,
 or sink trait.
 
+**Formats are modules, not a trait.** A format stored as bytes, as every
+pack format (ADR-0018) is, is a module of plain functions over bytes and
+values, and adapters only move bytes for it: an adapter's archive read fetches
+the bytes within the decode limits and hands them to the pack decoder. The
+project directory is a format stored as a tree, not as bytes, so each adapter
+reads it itself, into a project snapshot for creation. Within the archive
+code, the ZIP container handling (bounded member reading, member-name safety,
+allowed compression methods, deterministic writing) is separate from the
+`.typk` interpretation (manifest to and from pack content, digest
+verification), so a later format or version can reuse either part.
+
 **The filesystem adapter separates the host from the packing.** `fs::Host`
 names where fonts and packages are found and resolves a pack's external
 requirements from them; `fs::Packer` holds a host, the embedding policy, and
@@ -91,7 +102,8 @@ typst-pack.
 ## Consequences
 
 - New storage backends are new adapters over the same core, not new
-  implementations of a storage trait.
+  implementations of a storage trait, and a new format stored as bytes is a
+  new module that every adapter can feed.
 - A build without `egress` cannot download, whatever its runtime configuration.
 - Typst users can rely on existing knowledge; each Typst upgrade includes a
   CLI parity review.

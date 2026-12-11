@@ -134,7 +134,7 @@ fn a_font_is_either_embedded_or_external_and_never_collides_with_project_files()
     );
 
     // A project file at the path a font container extracts to conflicts.
-    let font_path = crate::archive::font_member_name(&Digest::of(&data), &data);
+    let font_path = crate::layout::font_member_name(&Digest::of(&data), &data);
     let pack = Pack::builder("main.typ")
         .file("main.typ", Vec::new())
         .file(&font_path, b"project".to_vec())
@@ -146,4 +146,42 @@ fn a_font_is_either_embedded_or_external_and_never_collides_with_project_files()
         fonts: true,
     };
     assert!(extract::plan(&pack, selection).is_err());
+}
+
+#[test]
+fn decoding_refuses_members_compressed_with_an_unsupported_method() {
+    let pack = Pack::builder("main.typ")
+        .file("main.typ", b"= Report\n".to_vec())
+        .build()
+        .unwrap();
+    // Store every member, then relabel each as bzip2 (method 12), which this
+    // reader does not decompress.
+    let mut writer = zip::ZipWriter::new(std::io::Cursor::new(Vec::new()));
+    let options =
+        zip::write::SimpleFileOptions::default().compression_method(zip::CompressionMethod::Stored);
+    writer.start_file("typst-pack.toml", options).unwrap();
+    let mut source = zip::ZipArchive::new(std::io::Cursor::new(archive::encode(&pack))).unwrap();
+    std::io::copy(&mut source.by_name("typst-pack.toml").unwrap(), &mut writer).unwrap();
+    writer.start_file("project/main.typ", options).unwrap();
+    std::io::Write::write_all(&mut writer, b"= Report\n").unwrap();
+    let mut bytes = writer.finish().unwrap().into_inner();
+    for (signature, offset) in [(b"PK\x03\x04", 8), (b"PK\x01\x02", 10)] {
+        let starts = bytes
+            .windows(4)
+            .enumerate()
+            .filter(|(_, window)| window == signature)
+            .map(|(start, _)| start)
+            .collect::<Vec<_>>();
+        for start in starts {
+            bytes[start + offset..start + offset + 2].copy_from_slice(&12u16.to_le_bytes());
+        }
+    }
+
+    let error = archive::decode(&bytes, archive::DecodeLimits::default()).unwrap_err();
+    let archive::DecodeError::UnreadableMember { name, source } = error else {
+        panic!("{error:?}");
+    };
+    assert_eq!(name, "typst-pack.toml");
+    assert_eq!(source.kind(), std::io::ErrorKind::Unsupported);
+    assert_eq!(source.to_string(), "compression method not supported: 12");
 }

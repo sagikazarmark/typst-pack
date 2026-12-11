@@ -150,6 +150,17 @@ fn read_pack(path: &Path) -> Result<Pack, Failure> {
     }
 }
 
+/// Writes `pack` to the file at `path`, replacing it, or to stdout for `-`.
+fn write_pack(path: &Path, pack: &Pack) -> Result<(), Failure> {
+    if path == Path::new("-") {
+        archive::write(std::io::stdout().lock(), pack)
+            .map_err(|error| format!("cannot write pack to stdout: {error}").into())
+    } else {
+        // The error names the path.
+        Ok(fs::write_archive(path, pack, fs::WritePolicy::Overwrite)?)
+    }
+}
+
 /// Warns when a pack records a Typst version other than the embedded one: the
 /// same pack may then render differently than where it was created.
 fn warn_typst_version(pack: &Pack, terminal: Terminal) {

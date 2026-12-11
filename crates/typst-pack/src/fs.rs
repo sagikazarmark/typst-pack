@@ -37,7 +37,8 @@ use crate::compile::DocumentTime;
 use crate::create::{self, Outcome};
 use crate::pack::names_pack_path;
 use crate::{
-    Digest, LimitExceeded, Pack, PackError, PackIssue, ReadLimits, Sources, font, package,
+    Digest, LimitExceeded, Pack, PackError, PackIssue, ProjectSnapshot, ReadLimits, Sources, font,
+    package,
 };
 
 /// A failed filesystem read, pack, or resolution.
@@ -125,6 +126,19 @@ pub enum Error {
 /// bytes are not a valid pack.
 pub fn read_archive(path: impl AsRef<Path>, limits: DecodeLimits) -> Result<Pack, Error> {
     let path = path.as_ref();
+    let bytes = read_archive_bytes(path, limits.max_archive_bytes)?;
+    archive::decode(&bytes, limits).map_err(|source| Error::Decode {
+        path: path.to_owned(),
+        source: Box::new(source),
+    })
+}
+
+/// Reads an archive file whole, refusing a file larger than `max_bytes`
+/// before reading it and one that grows past it while it is read.
+///
+/// Failures name `path`: [`Error::Io`] when the file cannot be read, and
+/// [`Error::Limit`] on archive bytes when it is too large.
+fn read_archive_bytes(path: &Path, max_bytes: u64) -> Result<Vec<u8>, Error> {
     let io = |source| Error::Io {
         path: path.to_owned(),
         source,
@@ -135,22 +149,14 @@ pub fn read_archive(path: impl AsRef<Path>, limits: DecodeLimits) -> Result<Pack
     };
     let file = std::fs::File::open(path).map_err(io)?;
     let size = file.metadata().map_err(io)?.len();
-    LimitExceeded::check(size, limits.max_archive_bytes, "archive bytes").map_err(limit)?;
-    let mut bytes = Vec::with_capacity(size.min(limits.max_archive_bytes) as usize);
+    LimitExceeded::check(size, max_bytes, "archive bytes").map_err(limit)?;
+    let mut bytes = Vec::with_capacity(size.min(max_bytes) as usize);
     // The file may have grown since its size was checked.
-    file.take(limits.max_archive_bytes.saturating_add(1))
+    file.take(max_bytes.saturating_add(1))
         .read_to_end(&mut bytes)
         .map_err(io)?;
-    LimitExceeded::check(
-        bytes.len() as u64,
-        limits.max_archive_bytes,
-        "archive bytes",
-    )
-    .map_err(limit)?;
-    archive::decode(&bytes, limits).map_err(|source| Error::Decode {
-        path: path.to_owned(),
-        source: Box::new(source),
-    })
+    LimitExceeded::check(bytes.len() as u64, max_bytes, "archive bytes").map_err(limit)?;
+    Ok(bytes)
 }
 
 /// The host's current local time as a document time, as Typst reads the
@@ -371,6 +377,35 @@ impl Packer {
                 _ => error,
             })?;
 
+        match self.pack_project(project) {
+            Ok(packed) => Ok(Packed {
+                sources: packed.sources.with_root(root),
+                ..packed
+            }),
+            Err(Error::Create(error)) => Err(Error::Create(Box::new(match *error {
+                create::Error::Failed {
+                    errors,
+                    warnings,
+                    sources,
+                } => create::Error::Failed {
+                    errors,
+                    warnings,
+                    sources: sources.with_root(root),
+                },
+                error => error,
+            }))),
+            Err(error) => Err(error),
+        }
+    }
+
+    /// Creates a pack of a project already read, using the host's fonts and
+    /// packages as [`pack`](Self::pack) does.
+    ///
+    /// The sources, of the result and of a failed creation, are not rooted:
+    /// they name project files by their project paths.
+    // Public once a second project format, such as a project archive, needs
+    // to pack the snapshot it decodes.
+    pub(crate) fn pack_project(&self, project: ProjectSnapshot) -> Result<Packed, Error> {
         let sources = self.host.font_sources(
             self.embed_fonts,
             Some(self.embed_fonts && self.include_typst_embedded_fonts),
@@ -382,26 +417,13 @@ impl Packer {
         let packages = self.host.package_dirs();
         let mut attempted = BTreeSet::new();
         loop {
-            let created = create::create(&request).map_err(|error| {
-                Error::Create(Box::new(match error {
-                    create::Error::Failed {
-                        errors,
-                        warnings,
-                        sources,
-                    } => create::Error::Failed {
-                        errors,
-                        warnings,
-                        sources: sources.with_root(root.clone()),
-                    },
-                    error => error,
-                }))
-            });
+            let created = create::create(&request).map_err(|error| Error::Create(Box::new(error)));
             let missing = match created? {
                 Outcome::Created(created) => {
                     return Ok(Packed {
                         pack: created.pack,
                         warnings: created.warnings,
-                        sources: created.sources.with_root(root.clone()),
+                        sources: created.sources,
                         skipped_fonts: skipped_fonts.finish(),
                     });
                 }

@@ -364,6 +364,19 @@ pub fn embedded() -> impl Iterator<Item = Container> {
     })
 }
 
+/// The conventional file extension of a font container, chosen by its leading
+/// bytes: `otf` (`OTTO`), `ttc` (`ttcf`), `woff` (`wOFF`), `woff2` (`wOF2`),
+/// and `ttf` otherwise.
+pub(crate) fn file_extension(data: &[u8]) -> &'static str {
+    match data.get(..4) {
+        Some(b"OTTO") => "otf",
+        Some(b"ttcf") => "ttc",
+        Some(b"wOFF") => "woff",
+        Some(b"wOF2") => "woff2",
+        _ => "ttf",
+    }
+}
+
 /// Whether a file extension names a font container, compared
 /// case-insensitively.
 #[cfg(any(feature = "fs", feature = "opendal"))]

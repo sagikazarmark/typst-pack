@@ -3,11 +3,11 @@
 use std::path::{Path, PathBuf};
 
 use typst_pack::compile::Input;
-use typst_pack::{FILE_EXTENSION, Metadata, archive, create, fs};
+use typst_pack::{FILE_EXTENSION, Metadata, create, fs};
 
 use super::{
     CommandResult, Failure, Terminal, Timings, chain, compile_options, host, prepare, time,
-    warn_skipped_fonts,
+    warn_skipped_fonts, write_pack,
 };
 use crate::cli::CreateArgs;
 
@@ -100,12 +100,10 @@ pub fn run(args: CreateArgs, terminal: Terminal, cert: Option<PathBuf>) -> Comma
     }
 
     let pack = &packed.pack;
+    write_pack(&output, pack)?;
     if output == Path::new("-") {
-        archive::write(std::io::stdout().lock(), pack)
-            .map_err(|error| format!("cannot write pack to stdout: {error}"))?;
         return Ok(());
     }
-    fs::write_archive(&output, pack, fs::WritePolicy::Overwrite)?;
 
     let (vendored, unvendored): (Vec<_>, Vec<_>) = pack
         .package_requirements()
