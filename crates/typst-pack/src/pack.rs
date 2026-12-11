@@ -4,12 +4,13 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::str::FromStr;
 use std::sync::Arc;
 
+use serde::{Deserialize, Serialize};
 use typst::syntax::package::PackageSpec;
 use typst::text::Font;
 
 use crate::digest::Preimage;
 use crate::font::{self, Face};
-use crate::manifest::{GENERATOR, Metadata};
+use crate::layout;
 use crate::package::{self, Tree};
 use crate::payload::SharedBytes;
 use crate::project::ProjectSnapshot;
@@ -17,9 +18,6 @@ use crate::{Digest, TYPST_VERSION, list};
 
 /// The conventional file extension for packs.
 pub const FILE_EXTENSION: &str = "typk";
-
-/// The longest member name a ZIP archive can hold.
-pub(crate) const MAX_MEMBER_NAME: usize = u16::MAX as usize;
 
 /// Whether any segment of a root-relative path names a pack.
 pub(crate) fn names_pack_path(path: &str) -> bool {
@@ -56,6 +54,21 @@ struct Contents {
     font_data: BTreeMap<Digest, SharedBytes>,
 }
 
+/// Optional descriptive metadata of a pack, stored as `[metadata]` and
+/// excluded from its identity.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Metadata {
+    /// A human-readable pack name.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub name: Option<String>,
+    /// A description of the packed document.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub description: Option<String>,
+    /// The pack authors.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub authors: Vec<String>,
+}
+
 /// The unvalidated content of a pack, shared by the builder and the archive
 /// decoder.
 #[derive(Debug, Default)]
@@ -67,6 +80,9 @@ pub(crate) struct PackInput {
     pub(crate) packages: Vec<PackageInput>,
     pub(crate) fonts: Vec<FontInput>,
 }
+
+/// The `generator` this crate records.
+pub(crate) const GENERATOR: &str = concat!("typst-pack ", env!("CARGO_PKG_VERSION"));
 
 /// The producer a pack's manifest records; informational.
 #[derive(Debug, Clone, Default)]
@@ -301,14 +317,6 @@ impl Pack {
     }
 }
 
-/// The archive member prefix of an embedded package.
-pub(crate) fn package_member_prefix(spec: &PackageSpec) -> String {
-    format!(
-        "packages/{}/{}/{}/",
-        spec.namespace, spec.name, spec.version
-    )
-}
-
 fn validate_packages(
     inputs: Vec<PackageInput>,
     issues: &mut Vec<PackIssue>,
@@ -360,11 +368,10 @@ fn validate_packages(
             continue;
         }
         if embedded {
-            let prefix = package_member_prefix(&input.spec).len();
             let long = tree
                 .files()
                 .map(|(path, _)| path)
-                .filter(|path| prefix + path.len() > MAX_MEMBER_NAME)
+                .filter(|path| !layout::fits_package_path(&input.spec, path))
                 .map(|path| PackIssue::InvalidPath {
                     path: path.to_owned(),
                     message: "the path is too long for a pack archive".to_owned(),

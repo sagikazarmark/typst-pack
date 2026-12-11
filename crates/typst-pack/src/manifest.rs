@@ -7,10 +7,10 @@ use typst::layout::Ratio;
 use typst::syntax::package::PackageSpec;
 use typst::text::{FontStretch, FontStyle, FontWeight};
 
-use crate::Digest;
 use crate::archive::DecodeError;
 use crate::font::Face;
 use crate::paths::canonical_relative_path;
+use crate::{Digest, Metadata};
 
 /// The archive member name of the manifest.
 pub(crate) const MANIFEST_PATH: &str = "typst-pack.toml";
@@ -20,9 +20,6 @@ pub(crate) const MANIFEST_PATH: &str = "typst-pack.toml";
 /// It changes on every incompatible format change; readers reject every other
 /// version. Unknown keys are ignored, so compatible additions keep the version.
 pub const FORMAT_VERSION: i64 = 2;
-
-/// The `generator` this crate records.
-pub(crate) const GENERATOR: &str = concat!("typst-pack ", env!("CARGO_PKG_VERSION"));
 
 /// The contents of `typst-pack.toml`.
 ///
@@ -195,34 +192,23 @@ impl From<&FaceEntry> for Face {
     }
 }
 
-/// Optional descriptive metadata of a pack, stored as `[metadata]` and
-/// excluded from its identity.
-#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
-pub struct Metadata {
-    /// A human-readable pack name.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub name: Option<String>,
-    /// A description of the packed document.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub description: Option<String>,
-    /// The pack authors.
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    pub authors: Vec<String>,
+/// Reads manifest bytes as a TOML table and the format version it declares,
+/// before interpreting any other key, so a reader can choose how to parse
+/// the rest by version.
+pub(crate) fn read_version(bytes: &[u8]) -> Result<(i64, toml::Table), DecodeError> {
+    let text = std::str::from_utf8(bytes).map_err(|_| DecodeError::ManifestNotUtf8)?;
+    let table: toml::Table = toml::from_str(text).map_err(DecodeError::manifest)?;
+    let version = table
+        .get("format-version")
+        .and_then(toml::Value::as_integer)
+        .ok_or(DecodeError::MissingFormatVersion)?;
+    Ok((version, table))
 }
 
 impl Manifest {
-    /// Parses a manifest, rejecting every format version but [`FORMAT_VERSION`]
-    /// before interpreting any other key.
-    pub(crate) fn parse(bytes: &[u8]) -> Result<Self, DecodeError> {
-        let text = std::str::from_utf8(bytes).map_err(|_| DecodeError::ManifestNotUtf8)?;
-        let table: toml::Table = toml::from_str(text).map_err(DecodeError::manifest)?;
-        let version = table
-            .get("format-version")
-            .and_then(toml::Value::as_integer)
-            .ok_or(DecodeError::MissingFormatVersion)?;
-        if version != FORMAT_VERSION {
-            return Err(DecodeError::UnsupportedVersion(version));
-        }
+    /// Parses the table of a manifest of format version [`FORMAT_VERSION`],
+    /// refusing declarations with more than one reading.
+    pub(crate) fn parse(table: toml::Table) -> Result<Self, DecodeError> {
         let manifest: Self = table.try_into().map_err(DecodeError::manifest)?;
         manifest.check().map_err(DecodeError::AmbiguousManifest)?;
         Ok(manifest)

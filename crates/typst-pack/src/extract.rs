@@ -8,8 +8,7 @@ use std::collections::BTreeMap;
 use std::collections::btree_map::Entry as Slot;
 use std::fmt;
 
-use crate::archive::font_member_name;
-use crate::pack::package_member_prefix;
+use crate::layout::{font_member_name, package_member_prefix};
 use crate::payload::SharedBytes;
 use crate::{Pack, list};
 

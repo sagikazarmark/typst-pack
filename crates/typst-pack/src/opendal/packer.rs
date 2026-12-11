@@ -7,9 +7,9 @@ use ::opendal::Operator;
 use super::{
     Error, FontSource, PackageSource, insert_package, read_fonts, read_package, read_project,
 };
-use crate::ReadLimits;
 use crate::create::{self, Created, Outcome};
 use crate::package::ReadFailure;
+use crate::{ProjectSnapshot, ReadLimits};
 
 /// Creates packs from projects, fonts, and packages held in OpenDAL storage.
 ///
@@ -74,6 +74,18 @@ impl Packer {
         entrypoint: &str,
     ) -> Result<Created, Error> {
         let project = read_project(operator, project, entrypoint, self.limits).await?;
+        self.pack_project(operator, project).await
+    }
+
+    /// Creates a pack of a project already read, with the fonts and packages
+    /// of [`pack`](Self::pack), reading fonts from `operator`.
+    // Public once a second project format, such as a project archive, needs
+    // to pack the snapshot it decodes.
+    pub(crate) async fn pack_project(
+        &self,
+        operator: &Operator,
+        project: ProjectSnapshot,
+    ) -> Result<Created, Error> {
         let mut request = create::Request::new(project);
         request.fonts = read_fonts(operator, &self.fonts, self.limits).await?;
         request.settings = self.settings.clone();

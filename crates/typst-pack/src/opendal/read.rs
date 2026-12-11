@@ -375,25 +375,7 @@ pub fn insert_package(
 /// An absent object fails with [`Error::Storage`] of kind `NotFound`, and
 /// bytes that are not a valid pack with [`Error::Decode`].
 pub async fn read_archive(op: &Operator, path: &str, limits: DecodeLimits) -> Result<Pack, Error> {
-    check_key(path)?;
-    require_read(op)?;
-    let mut budget = Budget::new(ReadLimits {
-        max_entries: 1,
-        max_file_bytes: limits.max_archive_bytes,
-        max_total_bytes: limits.max_archive_bytes,
-    });
-    let bytes = read_object(op, path, &mut budget).await;
-    // Name the limit as `fs::read_archive` does.
-    let bytes = bytes.map_err(|error| match error {
-        Error::Limit { path, source } => Error::Limit {
-            path,
-            source: LimitExceeded {
-                resource: "archive bytes",
-                ..source
-            },
-        },
-        error => error,
-    })?;
+    let bytes = read_archive_bytes(op, path, limits.max_archive_bytes).await?;
     let bytes = bytes.ok_or_else(|| {
         storage(path, "read")(::opendal::Error::new(
             ErrorKind::NotFound,
@@ -403,5 +385,36 @@ pub async fn read_archive(op: &Operator, path: &str, limits: DecodeLimits) -> Re
     archive::decode(&bytes, limits).map_err(|source| Error::Decode {
         path: path.to_owned(),
         source: Box::new(source),
+    })
+}
+
+/// Reads one archive object whole, refusing an object larger than
+/// `max_bytes` before reading it. `Ok(None)` means the object is absent.
+///
+/// `path` must be a normalized key; an exceeded limit is an [`Error::Limit`]
+/// on archive bytes, as in `fs::read_archive`.
+async fn read_archive_bytes(
+    op: &Operator,
+    path: &str,
+    max_bytes: u64,
+) -> Result<Option<Vec<u8>>, Error> {
+    check_key(path)?;
+    require_read(op)?;
+    let mut budget = Budget::new(ReadLimits {
+        max_entries: 1,
+        max_file_bytes: max_bytes,
+        max_total_bytes: max_bytes,
+    });
+    let bytes = read_object(op, path, &mut budget).await;
+    // Name the limit as `fs::read_archive` does.
+    bytes.map_err(|error| match error {
+        Error::Limit { path, source } => Error::Limit {
+            path,
+            source: LimitExceeded {
+                resource: "archive bytes",
+                ..source
+            },
+        },
+        error => error,
     })
 }

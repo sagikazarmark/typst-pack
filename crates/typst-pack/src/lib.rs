@@ -21,6 +21,7 @@ pub mod extract;
 pub mod font;
 #[cfg(feature = "fs")]
 pub mod fs;
+mod layout;
 mod limits;
 mod manifest;
 #[cfg(feature = "opendal")]
@@ -51,8 +52,7 @@ pub use compile::compile;
 pub use create::create;
 pub use digest::{Digest, InvalidDigest};
 pub use limits::{LimitExceeded, ReadLimits};
-pub use manifest::Metadata;
-pub use pack::{FILE_EXTENSION, Pack, PackBuilder, PackError, PackIssue};
+pub use pack::{FILE_EXTENSION, Metadata, Pack, PackBuilder, PackError, PackIssue};
 pub use project::ProjectSnapshot;
 pub use world::Sources;
 

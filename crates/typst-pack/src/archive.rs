@@ -5,43 +5,31 @@
 //! [pack format](https://github.com/sagikazarmark/typst-pack/blob/main/docs/reference/pack-format.md)
 //! for the layout and verification rules.
 
-use std::collections::{BTreeMap, BTreeSet};
-use std::io::{self, Cursor, Read, Write};
+mod container;
 
-use zip::ZipWriter;
+use std::collections::{BTreeMap, BTreeSet};
+use std::io::{self, Read, Write};
+
+use zip::CompressionMethod;
 use zip::result::ZipError;
-use zip::write::SimpleFileOptions;
 
 use crate::font::Face;
+use crate::layout::{
+    PROJECT_PREFIX, font_member_digest, font_member_name, package_member_prefix,
+    split_package_member,
+};
 pub use crate::manifest::FORMAT_VERSION;
 use crate::manifest::{
-    FaceEntry, FileEntry, FontEntry, GENERATOR, MANIFEST_PATH, Manifest, PackageEntry,
+    self, FaceEntry, FileEntry, FontEntry, MANIFEST_PATH, Manifest, PackageEntry,
 };
-use crate::pack::{
-    FontInput, PackInput, PackageContent, PackageInput, Producer, package_member_prefix,
-};
-use crate::paths::canonical_relative_path;
+use crate::pack::{FontInput, GENERATOR, PackInput, PackageContent, PackageInput, Producer};
 use crate::payload::SharedBytes;
-use crate::project::PROJECT_PREFIX;
 use crate::{Digest, LimitExceeded, Pack, PackError};
 
-const FONTS_PREFIX: &str = "fonts/";
-
-/// Every extension [`font_member_name`] chooses.
-const FONT_EXTENSIONS: [&str; 5] = ["ttf", "otf", "ttc", "woff", "woff2"];
-
-/// The archive member name of an embedded font container: its digest and an
-/// extension chosen by the container's leading bytes.
-pub(crate) fn font_member_name(digest: &Digest, data: &[u8]) -> String {
-    let extension = match data.get(..4) {
-        Some(b"OTTO") => "otf",
-        Some(b"ttcf") => "ttc",
-        Some(b"wOFF") => "woff",
-        Some(b"wOF2") => "woff2",
-        _ => "ttf",
-    };
-    format!("{FONTS_PREFIX}{}.{extension}", digest.to_hex())
-}
+/// The compression methods a pack archive's members may use: the ones this
+/// crate's ZIP reader is built to decompress.
+const COMPRESSION_METHODS: &[CompressionMethod] =
+    &[CompressionMethod::Stored, CompressionMethod::Deflated];
 
 /// Encodes a pack as archive bytes, recording this crate as the generator.
 ///
@@ -87,42 +75,24 @@ pub fn encode(pack: &Pack) -> Vec<u8> {
         metadata: pack.metadata().cloned(),
     };
 
-    // Pack validation keeps every member name within the ZIP limit, and
-    // writing to memory cannot fail.
-    let mut zip = ZipWriter::new(Cursor::new(Vec::new()));
-    let mut add = |name: String, data: &[u8]| {
-        // Deflate may expand incompressible input; nine bits per byte plus
-        // framing bounds the compressed size.
-        let bound = data.len() as u64 + (data.len() as u64).div_ceil(8) + 16;
-        let options = SimpleFileOptions::default()
-            .compression_method(zip::CompressionMethod::Deflated)
-            .compression_level(Some(6))
-            .last_modified_time(zip::DateTime::DEFAULT)
-            .system(zip::System::Unix)
-            .unix_permissions(0o644)
-            .large_file(bound > zip::ZIP64_BYTES_THR);
-        zip.start_file(name, options)
-            .expect("a validated pack has unique, short member names");
-        zip.write_all(data).expect("writing to memory cannot fail");
-    };
-    add(MANIFEST_PATH.to_owned(), manifest.to_toml().as_bytes());
+    // Pack validation keeps every member name within the ZIP limit.
+    let mut zip = container::Writer::new(CompressionMethod::Deflated);
+    zip.add(MANIFEST_PATH, manifest.to_toml().as_bytes());
     for (path, data) in pack.files() {
-        add(format!("{PROJECT_PREFIX}{path}"), data);
+        zip.add(&format!("{PROJECT_PREFIX}{path}"), data);
     }
     for (spec, tree) in pack.packages() {
         let prefix = package_member_prefix(spec);
         for (path, data) in tree.files() {
-            add(format!("{prefix}{path}"), data);
+            zip.add(&format!("{prefix}{path}"), data);
         }
     }
     for requirement in pack.font_requirements() {
         if let Some(data) = pack.font_data(&requirement.digest) {
-            add(font_member_name(&requirement.digest, data), data);
+            zip.add(&font_member_name(&requirement.digest, data), data);
         }
     }
     zip.finish()
-        .expect("writing to memory cannot fail")
-        .into_inner()
 }
 
 /// Encodes a pack and writes it to a stream, then flushes the stream.
@@ -247,38 +217,16 @@ pub fn read(reader: impl Read, limits: DecodeLimits) -> Result<Pack, DecodeError
 /// Decodes archive bytes into a pack, verifying every member against the
 /// digest the manifest declares for it.
 pub fn decode(archive: &[u8], limits: DecodeLimits) -> Result<Pack, DecodeError> {
-    LimitExceeded::check(
-        archive.len() as u64,
-        limits.max_archive_bytes,
-        "archive bytes",
-    )?;
-    let mut zip = zip::ZipArchive::new(Cursor::new(archive)).map_err(DecodeError::zip)?;
-    let raw_names = raw_member_names(archive, zip.central_directory_start());
-    LimitExceeded::check(
-        raw_names.len().max(zip.len()) as u64,
-        limits.max_members,
-        "archive members",
-    )?;
-    if raw_names.len() != zip.len() {
-        let mut seen = BTreeSet::new();
-        return Err(match raw_names.iter().find(|name| !seen.insert(**name)) {
-            Some(name) => DecodeError::DuplicateMember(String::from_utf8_lossy(name).into_owned()),
-            None => DecodeError::zip(ZipError::InvalidArchive(
-                "the central directory entry count does not match its entries".into(),
-            )),
-        });
-    }
-
-    let mut members = classify_members(&mut zip, limits)?;
-    let mut reader = MemberReader {
-        zip,
-        limits,
-        total: 0,
-    };
+    let (mut members, mut reader) = container::open(archive, limits, COMPRESSION_METHODS)?;
     let manifest_index = members
         .remove(MANIFEST_PATH)
         .ok_or(DecodeError::MissingManifest)?;
-    let manifest = Manifest::parse(&reader.read(manifest_index, MANIFEST_PATH)?)?;
+    // Every format version but this crate's is refused before any other key
+    // is interpreted.
+    let manifest = match manifest::read_version(&reader.read(manifest_index, MANIFEST_PATH)?)? {
+        (FORMAT_VERSION, table) => Manifest::parse(table)?,
+        (version, _) => return Err(DecodeError::UnsupportedVersion(version)),
+    };
 
     let declared_files = manifest
         .files
@@ -398,64 +346,6 @@ pub fn decode(archive: &[u8], limits: DecodeLimits) -> Result<Pack, DecodeError>
     Ok(pack)
 }
 
-/// Classifies every member by name and declared size before any content is
-/// read, returning the files' indices by name; directories are skipped. Only
-/// canonical names of regular files and directories are accepted, so every
-/// extractor sees the same tree.
-fn classify_members(
-    zip: &mut zip::ZipArchive<Cursor<&[u8]>>,
-    limits: DecodeLimits,
-) -> Result<BTreeMap<String, usize>, DecodeError> {
-    let mut members = BTreeMap::new();
-    let mut declared_total = 0;
-    for index in 0..zip.len() {
-        let entry = zip.by_index_raw(index).map_err(DecodeError::zip)?;
-        let name = entry.name().map_err(DecodeError::zip)?.into_owned();
-        let mode = entry.unix_mode().map(|mode| mode & 0o170000);
-        let directory = entry.is_dir();
-        let path = if directory {
-            name.strip_suffix('/').unwrap_or(&name)
-        } else {
-            &name
-        };
-        if canonical_relative_path(path).map_or(true, |canonical| canonical.as_str() != path) {
-            return Err(DecodeError::UnsafeMemberName(name));
-        }
-        match (directory, mode) {
-            (true, None | Some(0 | 0o040000)) => continue,
-            (false, None | Some(0 | 0o100000)) => {}
-            _ => return Err(DecodeError::UnsupportedMemberKind(name)),
-        }
-        LimitExceeded::check(entry.size(), limits.max_member_bytes, "member bytes")?;
-        LimitExceeded::add(
-            &mut declared_total,
-            entry.size(),
-            limits.max_total_bytes,
-            "total member bytes",
-        )?;
-        if members.contains_key(&name) {
-            return Err(DecodeError::DuplicateMember(name));
-        }
-        members.insert(name, index);
-    }
-    Ok(members)
-}
-
-/// Splits `packages/<namespace>/<name>/<version>/<path>` into its package
-/// prefix, with the trailing slash, and the package-relative path.
-fn split_package_member(name: &str) -> Option<(&str, &str)> {
-    let end = name.match_indices('/').nth(3)?.0 + 1;
-    name.starts_with("packages/").then(|| name.split_at(end))
-}
-
-/// The digest a `fonts/<hex digest>.<extension>` member name declares.
-fn font_member_digest(name: &str) -> Option<Digest> {
-    let (hex, extension) = name.strip_prefix(FONTS_PREFIX)?.split_once('.')?;
-    FONT_EXTENSIONS
-        .contains(&extension)
-        .then(|| Digest::from_hex(hex))?
-}
-
 /// Compares the digests derived from the decoded content with the declared
 /// ones.
 fn verify_digests(pack: &Pack, manifest: &Manifest) -> Result<(), DecodeError> {
@@ -505,67 +395,4 @@ fn verify_digests(pack: &Pack, manifest: &Manifest) -> Result<(), DecodeError> {
         Some(error) => Err(error),
         None => Ok(()),
     }
-}
-
-/// Reads member content under the decode limits, metering actual inflated
-/// bytes rather than trusting declared sizes.
-struct MemberReader<'a> {
-    zip: zip::ZipArchive<Cursor<&'a [u8]>>,
-    limits: DecodeLimits,
-    total: u64,
-}
-
-impl MemberReader<'_> {
-    fn read(&mut self, index: usize, name: &str) -> Result<Vec<u8>, DecodeError> {
-        let entry = self.zip.by_index(index).map_err(DecodeError::zip)?;
-        let limit = self
-            .limits
-            .max_member_bytes
-            .min(self.limits.max_total_bytes - self.total);
-        let mut data = Vec::with_capacity(entry.size().min(limit).min(1 << 20) as usize);
-        entry
-            .take(limit.saturating_add(1))
-            .read_to_end(&mut data)
-            .map_err(|source| DecodeError::UnreadableMember {
-                name: name.to_owned(),
-                source,
-            })?;
-        LimitExceeded::check(
-            data.len() as u64,
-            self.limits.max_member_bytes,
-            "member bytes",
-        )?;
-        LimitExceeded::add(
-            &mut self.total,
-            data.len() as u64,
-            self.limits.max_total_bytes,
-            "total member bytes",
-        )?;
-        Ok(data)
-    }
-
-    fn read_shared(&mut self, index: usize, name: &str) -> Result<SharedBytes, DecodeError> {
-        self.read(index, name).map(SharedBytes::new)
-    }
-}
-
-/// The raw member names recorded in the central directory. The ZIP reader
-/// keeps only one member per raw name, so duplicates are detected here.
-fn raw_member_names(archive: &[u8], start: u64) -> Vec<&[u8]> {
-    let mut names = Vec::new();
-    let mut at = usize::try_from(start).unwrap_or(usize::MAX);
-    while let Some(header) = archive
-        .get(at..at.saturating_add(46))
-        .filter(|header| header.starts_with(b"PK\x01\x02"))
-    {
-        let field =
-            |offset: usize| usize::from(u16::from_le_bytes([header[offset], header[offset + 1]]));
-        let (name, extra, comment) = (field(28), field(30), field(32));
-        let Some(raw) = archive.get(at + 46..at + 46 + name) else {
-            break;
-        };
-        names.push(raw);
-        at += 46 + name + extra + comment;
-    }
-    names
 }
