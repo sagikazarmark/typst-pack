@@ -31,7 +31,8 @@ already validated by their own constructors (project snapshot, package tree,
 font container) are not validated again.
 
 **Pack formats and project formats are separate codec levels.** A pack
-format maps bytes to and from a pack losslessly, and every pack decoder ends
+format maps bytes to and from a pack without losing its content (an encoder
+records itself as the informational `generator`), and every pack decoder ends
 in the whole-pack validation; `.typk` is the one pack format. A project format
 maps bytes or storage to and from a project snapshot (entrypoint and project
 files); the project directory, read from a filesystem or from storage, is the

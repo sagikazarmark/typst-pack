@@ -236,3 +236,40 @@ impl Writer {
             .into_inner()
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn reading_refuses_a_method_outside_the_allowed_ones() {
+        let mut writer = Writer::new(CompressionMethod::Deflated);
+        writer.add("main.typ", b"= Report\n");
+        let archive = writer.finish();
+
+        let (members, mut reader) = open(
+            &archive,
+            DecodeLimits::default(),
+            &[CompressionMethod::Stored],
+        )
+        .unwrap();
+        let error = reader.read(members["main.typ"], "main.typ").unwrap_err();
+        let DecodeError::UnreadableMember { name, source } = error else {
+            panic!("{error:?}");
+        };
+        assert_eq!(name, "main.typ");
+        assert_eq!(source.kind(), std::io::ErrorKind::Unsupported);
+        assert_eq!(source.to_string(), "compression method not supported: 8");
+
+        let (members, mut reader) = open(
+            &archive,
+            DecodeLimits::default(),
+            &[CompressionMethod::Deflated],
+        )
+        .unwrap();
+        assert_eq!(
+            reader.read(members["main.typ"], "main.typ").unwrap(),
+            b"= Report\n"
+        );
+    }
+}
