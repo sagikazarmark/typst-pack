@@ -13,6 +13,12 @@ requirement is embedded.
 The ZIP representation of a pack. Its layout and encoding do not affect the
 pack's identity; decoded bytes become a pack only after verification.
 
+**Pack format and project format**:
+A pack format encodes a whole pack losslessly; `.typk` is the only one. A
+project format stores only a project's files and entrypoint, as a project
+directory does. A project becomes a pack only by creation, and a pack written
+in a project format loses its requirements and embedded dependencies.
+
 **Manifest**:
 `typst-pack.toml` inside the archive. Declares the format version, entrypoint,
 every file with its digest, the packages, and the font containers with their

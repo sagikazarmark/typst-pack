@@ -161,7 +161,8 @@ manifest that declares a path, package, or font container twice, or a path or
 specification in non-canonical form, is refused too. An embedded package tree
 that holds a `typst.toml` must declare its specification's name and version.
 Links and other special entries are refused; directory entries are ignored.
-Declared sizes and actual inflated bytes are both bounded by
+Members must be stored or Deflate-compressed; any other compression method is
+refused, however the reader's ZIP library was built. Declared sizes and actual inflated bytes are both bounded by
 `archive::DecodeLimits`. External packages and fonts are matched by digest
 when the pack is compiled.
 
