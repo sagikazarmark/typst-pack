@@ -22,6 +22,13 @@ containers agree. The builder and archive decoding validate every part;
 creation reuses the validation the `ProjectSnapshot` already passed and
 validates the dependencies it adds the same way.
 
+`Pack::with_project` replaces the entrypoint and all project files with a
+validated `ProjectSnapshot`. It keeps the producer, metadata, embedded trees
+and font bytes, and exact requirements (including font order and face
+descriptors). No external bytes are needed. Retained requirements can be
+unused or incomplete after an edit; only `create` runs discovery.
+`Pack::with_metadata` replaces or removes metadata independently.
+
 Every identity is a SHA-256 `Digest` over a documented preimage (see the
 [pack format](pack-format.md#digests)). The pack identity covers the entrypoint, project paths and bytes,
 each package's tree digest and whether it is embedded, and each font container's
@@ -276,6 +283,9 @@ produced the archive. Re-encoding a decoded pack yields the canonical encoding,
 which may differ from the original archive in compression, timestamps, and
 member order, but never in its identity; it keeps the recorded Typst version
 (so a mismatch stays visible) and records this crate as the generator.
+Applications that promise the original bytes must retain them separately
+and invalidate them on edits, including metadata changes that leave the
+identity unchanged.
 
 ## Errors
 

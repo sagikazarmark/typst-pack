@@ -40,7 +40,7 @@ pub(crate) fn names_pack_path(path: &str) -> bool {
 #[derive(Debug, Clone)]
 pub struct Pack(Arc<Contents>);
 
-#[derive(Debug)]
+#[derive(Debug, Clone)]
 struct Contents {
     identity: Digest,
     project: ProjectSnapshot,
@@ -275,6 +275,49 @@ impl Pack {
     /// The validated project: entrypoint and project files.
     pub fn project(&self) -> &ProjectSnapshot {
         &self.0.project
+    }
+
+    /// Replaces the entire project, keeping the metadata, producer, and exact
+    /// package and font requirements, including all embedded content.
+    ///
+    /// [`ProjectSnapshot::new`] validates the new entrypoint and files. No
+    /// external bytes are needed. This does not discover whether the edited
+    /// project needs different dependencies; use [`create()`](crate::create())
+    /// for that.
+    ///
+    /// ```
+    /// use typst_pack::{Pack, ProjectSnapshot};
+    ///
+    /// let original = Pack::builder("main.typ")
+    ///     .file("main.typ", "First draft")
+    ///     .external_package_file("@local/tools:1.0.0".parse().unwrap(), "lib.typ", "#let n = 1")
+    ///     .build()?;
+    /// let project = ProjectSnapshot::new("book.typ", [("book.typ", "Revised")])?;
+    /// let edited = original.clone().with_project(project);
+    /// assert_eq!(edited.package_requirements(), original.package_requirements());
+    /// assert_ne!(edited.identity(), original.identity());
+    /// # Ok::<(), Box<dyn std::error::Error>>(())
+    /// ```
+    #[must_use]
+    pub fn with_project(mut self, project: ProjectSnapshot) -> Self {
+        // Project and dependency paths occupy separate archive namespaces.
+        // Both parts are already validated; only their combined identity changes.
+        let contents = Arc::make_mut(&mut self.0);
+        contents.identity = pack_identity(
+            &project,
+            &contents.package_requirements,
+            &contents.font_requirements,
+        );
+        contents.project = project;
+        self
+    }
+
+    /// Replaces the descriptive metadata, or clears it with `None`. Metadata
+    /// does not affect the pack's [identity](Self::identity).
+    #[must_use]
+    pub fn with_metadata(mut self, metadata: Option<Metadata>) -> Self {
+        Arc::make_mut(&mut self.0).metadata = metadata;
+        self
     }
 
     pub(crate) fn file_digests(&self) -> impl Iterator<Item = (&str, Digest)> {

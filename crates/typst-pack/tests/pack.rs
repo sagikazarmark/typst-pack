@@ -248,6 +248,84 @@ fn projection(pack: &Pack) -> Projection {
     }
 }
 
+#[test]
+fn editing_a_decoded_pack_retains_unresolved_requirements() {
+    let metadata = Metadata {
+        name: Some("Draft".into()),
+        description: Some("A book".into()),
+        authors: vec!["Ada".into(), "Sam".into()],
+    };
+    let archive = encode(&simple_pack().with_metadata(Some(metadata.clone())));
+    let digest = typst_pack::Digest::of(b"unavailable font");
+    let archive = edit_manifest(&archive, |manifest| {
+        format!(
+            "{manifest}\n[[fonts]]\ndigest = \"{digest}\"\nembedded = false\n\
+             [[fonts.faces]]\nindex = 3\nfamily = \"Missing\"\nstyle = \"italic\"\n\
+             weight = 600\nstretch = 875\n"
+        )
+    });
+    let original = decode_default(&archive).unwrap();
+    let unchanged = original.clone().with_project(original.project().clone());
+    assert_eq!(projection(&unchanged), projection(&original));
+
+    let project = ProjectSnapshot::new("book.typ", [("book.typ", "Draft")]).unwrap();
+    let draft = original.clone().with_project(project);
+    assert_eq!(draft.entrypoint(), "book.typ");
+    assert_eq!(draft.files().count(), 1);
+    assert_ne!(draft.identity(), original.identity());
+    let revised = draft
+        .clone()
+        .with_project(ProjectSnapshot::new("book.typ", [("book.typ", "Final")]).unwrap());
+    assert_ne!(revised.identity(), draft.identity());
+    assert_eq!(revised.metadata(), Some(&metadata));
+    assert_eq!(
+        revised.package_requirements(),
+        original.package_requirements()
+    );
+    assert!(revised.packages().eq(original.packages()));
+    assert_eq!(revised.font_requirements(), original.font_requirements());
+    assert_eq!(revised.font_requirements()[0].faces[0].index, 3);
+    assert_eq!(revised.font_data(&digest), None);
+
+    let mut renamed = metadata.clone();
+    renamed.name = Some("Published".into());
+    let edited = revised.clone().with_metadata(Some(renamed.clone()));
+    assert_eq!(edited.identity(), revised.identity());
+    let reopened = decode_default(&encode(&edited)).unwrap();
+    assert_eq!(projection(&reopened), projection(&edited));
+    assert_eq!(reopened.metadata(), Some(&renamed));
+    assert_eq!(reopened.file("book.typ"), Some(b"Final".as_slice()));
+    let cleared = reopened.with_metadata(None);
+    assert_eq!(cleared.metadata(), None);
+    assert_eq!(cleared.identity(), edited.identity());
+    assert_eq!(original.metadata(), Some(&metadata));
+    assert_eq!(original.entrypoint(), "main.typ");
+}
+
+#[cfg(feature = "embedded-fonts")]
+#[test]
+fn replacing_the_project_keeps_font_book_order_and_embedded_bytes() {
+    let regular = fonts::typst_container();
+    let collection = fonts::font_collection(&[regular.clone(), regular.clone()]);
+    let pack = Pack::builder("main.typ")
+        .file("main.typ", "Before")
+        .external_font(collection)
+        .font(regular.clone())
+        .build()
+        .unwrap();
+    let imported = decode_default(&encode(&pack)).unwrap();
+    let edited = imported.with_project(snapshot([("main.typ", "After")]));
+    let reopened = decode_default(&encode(&edited)).unwrap();
+    assert_eq!(reopened.font_requirements(), pack.font_requirements());
+    let fonts = reopened.font_requirements();
+    assert_eq!(fonts[0].faces.len(), 2);
+    assert_eq!(reopened.font_data(&fonts[0].digest), None);
+    assert_eq!(
+        reopened.font_data(&fonts[1].digest),
+        Some(regular.as_slice())
+    );
+}
+
 proptest! {
     #[test]
     fn encode_decode_preserves_the_semantic_projection(
@@ -615,6 +693,10 @@ fn decoding_reports_the_recorded_producer() {
         manifest.replace(generator, "")
     });
     let decoded = decode_default(&archive).unwrap();
+    assert_eq!(decoded.typst_version(), Some("0.99.0"));
+    assert_eq!(decoded.generator(), None);
+
+    let decoded = decoded.with_project(snapshot([("main.typ", "Edited")]));
     assert_eq!(decoded.typst_version(), Some("0.99.0"));
     assert_eq!(decoded.generator(), None);
 

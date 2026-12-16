@@ -192,6 +192,8 @@ library should discover:
 - [`Pack::builder`](https://docs.rs/typst-pack/latest/typst_pack/struct.Pack.html#method.builder)
   packs exactly the files, packages, and fonts it is given. It compiles
   nothing.
+- `Pack::with_project` replaces the project in an existing pack, retaining
+  its requirements even when external packages and fonts are unavailable.
 - [`create`](https://docs.rs/typst-pack/latest/typst_pack/create/fn.create.html)
   compiles a `ProjectSnapshot` over the packages and fonts you supply, and
   requires what the document used.
@@ -200,6 +202,32 @@ library should discover:
 
 `archive::encode` and `archive::decode` convert between a `Pack` and `.typk`
 bytes, which can be stored anywhere.
+
+### Edit an existing pack
+
+Pass the complete set of project files to `ProjectSnapshot::new`. Omitted
+files disappear. To change just the title in the metadata, start from the
+existing value so the description and authors survive:
+
+```rust
+use typst_pack::{Pack, PackError, ProjectSnapshot};
+
+fn revise(original: &Pack) -> Result<Pack, PackError> {
+    let project = ProjectSnapshot::new("book.typ", [
+        ("book.typ", "#include \"chapters/intro.typ\""),
+        ("chapters/intro.typ", "= Revised"),
+    ])?;
+    let mut metadata = original.metadata().cloned().unwrap_or_default();
+    metadata.name = Some("Second edition".into());
+    Ok(original.clone().with_project(project).with_metadata(Some(metadata)))
+}
+```
+
+Omit `with_metadata` to keep the metadata unchanged, or pass `None` to
+remove it. If the edit changes which packages or fonts the project uses,
+run discovery explicitly.
+
+### Discover dependencies
 
 Creation is stateless and resumable. When a discovery compile imports a
 package that is not in the supplied catalog, `create` returns
