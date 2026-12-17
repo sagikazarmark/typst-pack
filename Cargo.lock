@@ -3609,7 +3609,7 @@ dependencies = [
 
 [[package]]
 name = "typst-pack"
-version = "0.8.0"
+version = "0.9.0"
 dependencies = [
  "cap-fs-ext",
  "cap-std",
@@ -3648,7 +3648,7 @@ dependencies = [
 
 [[package]]
 name = "typst-pack-cli"
-version = "0.8.0"
+version = "0.9.0"
 dependencies = [
  "chrono",
  "clap",
