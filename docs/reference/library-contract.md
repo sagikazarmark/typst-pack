@@ -1,7 +1,7 @@
 # Library contract
 
 This page collects guarantees that are useful when integrating the Rust library.
-The [library guide](../guides/library.md) shows how to use it.
+The [library guide](../../crates/typst-pack/docs/library.md) shows how to use it.
 
 ## Typst
 

@@ -1,4 +1,4 @@
-#![doc = include_str!(concat!(env!("OUT_DIR"), "/README.md"))]
+#![doc = include_str!("../README.md")]
 #![forbid(unsafe_code)]
 
 /// The typst-pack release and embedded Typst engine versions.
@@ -85,8 +85,7 @@ pub(crate) fn list(summary: &str, issues: &[impl std::fmt::Display]) -> String {
 #[cfg(test)]
 mod tests;
 
-/// Compile-checks the library guide's examples, which use the filesystem
-/// adapter. The guide is only staged in the workspace; see `build.rs`.
-#[cfg(all(doctest, feature = "fs", typst_pack_library_guide))]
-#[doc = include_str!(concat!(env!("OUT_DIR"), "/library-guide.md"))]
+/// Compile-checks the library guide's examples, which use the filesystem adapter.
+#[cfg(all(doctest, feature = "fs"))]
+#[doc = include_str!("../docs/library.md")]
 struct LibraryGuide;
