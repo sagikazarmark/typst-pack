@@ -124,8 +124,8 @@ Typst does.
 **Digest, pack identity, compilation identity**:
 A digest is SHA-256 written `sha256:<hex>`. The pack identity digests the
 entrypoint, project files, and requirements (not metadata or archive layout);
-the compilation identity adds the typst-pack and Typst versions, the request,
-and the external dependencies used.
+the compilation identity adds the running Typst version, the compilation
+behavior revision, the normalized request, and the external dependencies used.
 
 **Extraction**:
 Writing a pack's project files, and optionally its embedded packages and fonts,

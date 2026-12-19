@@ -51,12 +51,22 @@ length-prefixed preimage:
 - pack: entrypoint, project files, packages (spec, tree digest, embedded) and
   font containers (digest, embedded), excluding metadata and every archive
   detail;
-- compilation: `typst_pack::VERSION`, pack identity, the normalized request,
-  and the digests of the external packages and fonts it was fulfilled with.
+- compilation: the running Typst version, a compilation behavior revision,
+  pack identity, the normalized request, and the digests of the external
+  packages and fonts it was fulfilled with.
 
 Limits, crate features, build profile, storage location, and host facts never
 contribute. The preimages are specified in `docs/reference/pack-format.md`,
-which is the normative reference; a preimage change bumps its domain tag.
+which is the normative reference; a change to the encoding bumps its domain tag.
+
+**Compilation caches follow behavior across releases.** A release can change
+packaging or the CLI without changing compilation. The `typst-pack/compilation/v2`
+preimage therefore uses `typst_pack::TYPST_VERSION` and a revision (initially
+`1`) instead of the release and engine string `typst_pack::VERSION`. The engine
+is the one compiling the pack, regardless of which one produced the archive.
+Increment the revision when a library or dependency change can affect the
+result for the same engine, pack and request, for example by changing font
+selection, document time or export defaults.
 
 **The archive is a self-verifying ZIP.** A `.typk` archive holds a
 `typst-pack.toml` manifest, project files, embedded packages, and embedded
@@ -89,8 +99,8 @@ Typst version back out.
 ## Consequences
 
 - Equal packs have equal identities across hosts, builds, and archive
-  re-encodings; a compilation identity is a usable cache key across build
-  configurations of one release.
+  re-encodings. Switching from v1 to v2 compilation keys causes a one-time
+  cache miss without changing pack identities or requiring archive migration.
 - A pack's archive can be verified without compiling it.
 - Another pack format or `.typk` version would be one more decoder ending in
   the same validation, and another project format one more project reader

@@ -115,7 +115,8 @@ pack         = str("typst-pack/pack/v1") str(entrypoint)
 `int(n)`, a big-endian two's-complement 64-bit integer:
 
 ```text
-compilation = str("typst-pack/compilation/v1") str(implementation)
+compilation = str("typst-pack/compilation/v2")
+              str(engine) count(behavior revision)
               digest(pack identity) output
               count(inputs) { str(key) input }        in effective order
               time
@@ -140,7 +141,12 @@ timestamp   = str("omit") | str("utc") int(seconds)
             | str("local") int(seconds) int(UTC offset seconds)
 ```
 
-`implementation` is `typst_pack::VERSION`, for example `0.6.0 (Typst 0.15.1)`.
+`engine` is the running `typst_pack::TYPST_VERSION` (for example `0.15.1`),
+encoded as its UTF-8 bytes prefixed by their unsigned 64-bit big-endian length.
+The compilation behavior revision (currently `1`) is an unsigned 64-bit
+big-endian integer. Neither the crate release nor the archive's `typst-version`
+or `generator` contributes.
+
 Values are normalized first: a repeated input key keeps its first position and
 last value, HTML output adds the `html` feature, page ranges are sorted and
 merged, PDF standards are sorted by name, automatic PDF tagging is resolved,

@@ -47,11 +47,16 @@ and fulfillment failures name the families the pack expects.
 A compilation identity covers the pack identity, the normalized output and
 its controls, the `sys.inputs` strings and byte digests, document time,
 features, the digests of the externally supplied packages and font containers
-the pack requires, and the implementation string `typst_pack::VERSION`. Its
-preimage is documented in the
-[pack format](pack-format.md#compilation-identity). Crate features,
-target, build profile, limits, and export workers do not contribute, so the
-identity is a cache key across build configurations of one release.
+the pack requires, the running `typst_pack::TYPST_VERSION`, and a compilation
+behavior revision. Its [preimage](pack-format.md#compilation-identity) excludes
+the archive producer, crate release, crate features, build target, build
+profile, limits, and export workers.
+
+Use this identity as a cache key for compilation, not a checksum of artifact
+bytes. A release-only version bump preserves the key. A change that can affect
+the result for the same engine, pack and request requires a revision bump.
+The switch to v2 compilation keys invalidates v1 cache entries once; pack
+identities and `.typk` archives need no migration.
 
 ## Creation and fulfillment
 
