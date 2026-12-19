@@ -382,9 +382,10 @@ fn frozen_compilation_identity_vector() {
             features: vec![typst::Feature::A11yExtras],
         };
 
-        let mut expected = Preimage::new("typst-pack/compilation/v1");
+        let mut expected = Preimage::new("typst-pack/compilation/v2");
         expected
-            .str(typst_pack::VERSION)
+            .str(typst_pack::TYPST_VERSION)
+            .count(1) // Compilation behavior revision.
             .digest(*pack.identity().as_bytes())
             // Output: SVG, ranges 1-3 and 5- (open end), no bleed, not pretty.
             .str("svg")
@@ -431,8 +432,9 @@ fn frozen_pdf_output_identity_vector() {
     };
     let request = compile::Request::new(pack.clone(), output);
 
-    let expected = Preimage::new("typst-pack/compilation/v1")
-        .str(typst_pack::VERSION)
+    let expected = Preimage::new("typst-pack/compilation/v2")
+        .str(typst_pack::TYPST_VERSION)
+        .count(1) // Compilation behavior revision.
         .digest(*pack.identity().as_bytes())
         // Output: PDF, all pages, no standards, custom identifier, no creator,
         // untagged, a local timestamp with its UTC offset in seconds, not pretty.

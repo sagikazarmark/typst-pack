@@ -20,7 +20,7 @@ use typst::{Library, LibraryExt};
 pub use self::output::{CreationTimestamp, Limits, Output, OutputFormat, PageRange, PageSelection};
 use crate::digest::Preimage;
 use crate::world::{Clock, Loader, SourceWorld};
-use crate::{Digest, LimitExceeded, Pack, Sources, VERSION, font, list, package};
+use crate::{Digest, LimitExceeded, Pack, Sources, TYPST_VERSION, font, list, package};
 
 /// A value exposed to document code through `sys.inputs`.
 ///
@@ -408,8 +408,14 @@ pub fn compile(request: &Request) -> Result<Compiled, Error> {
     let pack = &request.pack;
     let (packages, fonts) = fulfill(pack, &request.packages, &request.fonts)?;
 
-    let mut preimage = Preimage::new("typst-pack/compilation/v1");
-    preimage.str(VERSION).digest(&pack.identity());
+    // Bump when a library or dependency change can alter the result for the
+    // same Typst engine, pack and request. Encoding changes need a new domain.
+    const COMPILATION_BEHAVIOR_REVISION: usize = 1;
+    let mut preimage = Preimage::new("typst-pack/compilation/v2");
+    preimage
+        .str(TYPST_VERSION)
+        .count(COMPILATION_BEHAVIOR_REVISION)
+        .digest(&pack.identity());
     normalized.output.write(&mut preimage);
     environment.write(&mut preimage);
     preimage.count(packages.len());

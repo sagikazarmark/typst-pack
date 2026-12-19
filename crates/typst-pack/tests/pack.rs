@@ -671,6 +671,30 @@ fn decoding_rejects_manifests_with_more_than_one_reading() {
 }
 
 #[test]
+fn compilation_identity_ignores_the_recorded_typst_version() {
+    use typst_pack::compile::{Output, OutputFormat, Request};
+
+    let pack = Pack::builder("main.typ")
+        .file("main.typ", b"Hello".to_vec())
+        .build()
+        .unwrap();
+    let archive = edit_manifest(&encode(&pack), |manifest| {
+        manifest.replace(
+            &format!("typst-version = \"{}\"", typst_pack::TYPST_VERSION),
+            "typst-version = \"0.99.0\"",
+        )
+    });
+    let decoded = decode_default(&archive).unwrap();
+    assert_eq!(decoded.typst_version(), Some("0.99.0"));
+    let identity = |pack| {
+        typst_pack::compile(&Request::new(pack, Output::new(OutputFormat::Svg)))
+            .unwrap()
+            .identity
+    };
+    assert_eq!(identity(decoded), identity(pack));
+}
+
+#[test]
 fn decoding_reports_the_recorded_producer() {
     let pack = simple_pack();
     assert_eq!(

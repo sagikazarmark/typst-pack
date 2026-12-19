@@ -132,7 +132,7 @@ fn the_official_cli_oracle_matches_the_embedded_release() {
 #[test]
 fn the_reported_version_names_the_embedded_release() {
     let baseline = baseline();
-    // `VERSION` is also the implementation string of compilation identities.
+    assert_eq!(typst_pack::TYPST_VERSION, engine_version(&baseline));
     assert!(
         typst_pack::VERSION.ends_with(&format!("(Typst {})", engine_version(&baseline))),
         "{}",
