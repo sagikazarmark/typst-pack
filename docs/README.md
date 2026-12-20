@@ -8,7 +8,7 @@ How to get things done.
 
 - [CLI guide](guides/cli.md): create, inspect, compile, and extract packs
   with the `typst-pack` command.
-- [Library guide](guides/library.md): pack and compile from Rust, with or
+- [Library guide](../crates/typst-pack/docs/library.md): pack and compile from Rust, with or
   without a filesystem.
 - [OpenDAL guide](../crates/typst-pack/docs/opendal-integration.md): read and
   write packs through object storage.
